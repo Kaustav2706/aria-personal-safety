@@ -992,6 +992,7 @@ class TestN26QuietFloorAndSinglePassWhisper(unittest.TestCase):
 
     def test_non_quiet_silence_runs_single_vad_pass_not_twice(self):
         import os
+        import tempfile
         from whisper_detector import WhisperDetector, QUIET_RMS_FLOOR
         from transcript_analyzer import TranscriptAnalyzer
         from threading import Lock
@@ -1008,15 +1009,22 @@ class TestN26QuietFloorAndSinglePassWhisper(unittest.TestCase):
         detector.analyzer = TranscriptAnalyzer()
         detector._transcription_lock = Lock()
 
-        test_wav_path = os.path.join(os.path.dirname(__file__), "test.wav")
-        res = detector.transcribe_audio(
-            test_wav_path,
-            rms_val=QUIET_RMS_FLOOR + 100.0
-        )
-        self.assertTrue(res["available"])
-        self.assertEqual(res["status"], "OK")
-        self.assertEqual(len(calls), 1, "Whisper must run only once with vad_filter=True (never twice)")
-        self.assertTrue(calls[0].get("vad_filter"), "Single pass must use vad_filter=True")
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_wav:
+            tmp_wav.write(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            test_wav_path = tmp_wav.name
+
+        try:
+            res = detector.transcribe_audio(
+                test_wav_path,
+                rms_val=QUIET_RMS_FLOOR + 100.0
+            )
+            self.assertTrue(res["available"])
+            self.assertEqual(res["status"], "OK")
+            self.assertEqual(len(calls), 1, "Whisper must run only once with vad_filter=True (never twice)")
+            self.assertTrue(calls[0].get("vad_filter"), "Single pass must use vad_filter=True")
+        finally:
+            if os.path.exists(test_wav_path):
+                os.remove(test_wav_path)
 
 
 class TestN4WordBoundaryAndTwoSignalRule(unittest.TestCase):

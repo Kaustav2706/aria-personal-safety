@@ -88,8 +88,11 @@ export function getBackendUrl(req = null) {
 
   // 2. Secondary: request headers if incoming HTTP request exists
   if (req) {
-    const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
-    const host = req.get('host');
+    const proto =
+      (typeof req.get === 'function' ? req.get('x-forwarded-proto') : req.headers?.['x-forwarded-proto']) ||
+      req.protocol ||
+      'http';
+    const host = typeof req.get === 'function' ? req.get('host') : req.headers?.host;
     if (host) return `${proto}://${host}`;
   }
 
