@@ -8,16 +8,27 @@ if (typeof admin.messaging !== 'function') {
 
 export class FirebaseService {
   static async sendPoliceBroadcast(incident) {
+    const hasCoords =
+      incident.latitude !== null &&
+      incident.latitude !== undefined &&
+      incident.longitude !== null &&
+      incident.longitude !== undefined &&
+      !(parseFloat(incident.latitude) === 0 && parseFloat(incident.longitude) === 0);
+    const locationSummary = hasCoords
+      ? `${incident.latitude}, ${incident.longitude}`
+      : 'Location unavailable';
+
     const message = {
       topic: 'police_emergency_channel',
       notification: {
         title: `CRITICAL THREAT TRIGGERED (Risk: ${incident.riskScore}%)`,
-        body: `A new emergency alert has been logged with trigger type: ${incident.triggerType}. Location: ${incident.latitude}, ${incident.longitude}`,
+        body: `A new emergency alert has been logged with trigger type: ${incident.triggerType}. Location: ${locationSummary}`,
       },
       data: {
         incidentId: String(incident.id),
-        latitude: String(incident.latitude),
-        longitude: String(incident.longitude),
+        latitude: hasCoords ? String(incident.latitude) : '',
+        longitude: hasCoords ? String(incident.longitude) : '',
+        locationUnavailable: hasCoords ? 'false' : 'true',
         riskScore: String(incident.riskScore),
         triggerType: String(incident.triggerType),
       }

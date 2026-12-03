@@ -4,8 +4,8 @@ import { UserProfile, EmergencyContact, IncidentItem, Screen, BackendIncident } 
 
 // Services
 import { isAuthenticated, logout as authLogout, getUser, setToken, setUser, getToken } from './services/auth';
-import { authService, profileService, incidentService, healthService } from './services/api';
-import { connectSocket, disconnectSocket, onIncidentCreated, onIncidentResolved } from './services/socket';
+import { authService, profileService, incidentService, healthService, alertService } from './services/api';
+import { connectSocket, disconnectSocket, getSocket, onIncidentCreated, onIncidentResolved } from './services/socket';
 import { getContacts, saveContacts, seedDefaultContacts, addContact as addContactLocal, removeContact as removeContactLocal } from './services/contacts';
 
 // Views
@@ -32,8 +32,11 @@ import {
   enqueueAlert,
   processRetryQueue,
   removeQueuedAlert,
+  clearQueuedAlerts,
   subscribeToQueue,
   onQueuedAlertDelivered,
+  generateClientEventId,
+  formatLocalIsoTimestamp,
   type QueuedAlert,
 } from './services/offlineQueue';
 
@@ -315,6 +318,39 @@ export default function App() {
     };
   }, [currentScreen, sosIncidentId]);
 
+  // ── Live GPS streaming during active/pending SOS (N10) ──────────────────
+  useEffect(() => {
+    if (!sosIncidentId || !['SOS_ACTIVE', 'SOS_PENDING'].includes(currentScreen)) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+
+    const pushPosition = (pos: GeolocationPosition) => {
+      const payload = {
+        incidentId: sosIncidentId,
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : undefined,
+      };
+      const socket = getSocket();
+      if (socket && socket.connected) {
+        socket.emit('locationUpdate', payload);
+      } else {
+        alertService.updateLocation(payload).catch(() => {});
+      }
+    };
+
+    const watchId = navigator.geolocation.watchPosition(
+      pushPosition,
+      (err) => {
+        console.warn('[LIVE GPS] watchPosition warning:', err.message);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    );
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+    };
+  }, [sosIncidentId, currentScreen]);
+
   // ── Backend health check ────────────────────────────────────────────────
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
@@ -400,17 +436,26 @@ export default function App() {
 
   // ── Contacts mutations ──────────────────────────────────────────────────
   const handleAddContact = async (newContact: Omit<EmergencyContact, 'id'>) => {
+    const existing = getContacts();
+    const candidatePayload = [...existing, newContact].map(c => ({ name: c.name, phone: c.phone }));
+
+    if (getToken()) {
+      try {
+        await profileService.updateProfile({
+          emergencyContacts: candidatePayload,
+        });
+      } catch (err: any) {
+        const message =
+          err?.response?.data?.message ||
+          'Could not save emergency contact to server. Please check the phone number and try again.';
+        throw new Error(message);
+      }
+    }
+
     addContactLocal(newContact);
     const updated = getContacts();
     setContacts(updated);
-    try {
-      await profileService.updateProfile({
-        emergencyContacts: updated.map(c => ({ name: c.name, phone: c.phone })),
-      });
-      console.log('[APP] Successfully synced added contact to backend');
-    } catch (err) {
-      console.warn('[APP] Failed to sync added contact to backend:', err);
-    }
+    console.log('[APP] Successfully synced added contact to backend');
   };
 
   const handleDeleteContact = async (id: string) => {
@@ -448,6 +493,12 @@ export default function App() {
     let latitude: number | null = null;
     let longitude: number | null = null;
     let locationUnavailable: boolean = false;
+    const clientEventId = generateClientEventId();
+    const triggerAtMs = Date.now();
+    const triggerAtDate = new Date(triggerAtMs);
+    const localIsoTimestamp = formatLocalIsoTimestamp(triggerAtDate);
+    const clientHour = triggerAtDate.getHours();
+    const audioFileName = audioBlob ? `voice_evidence_${triggerAtMs}.webm` : undefined;
 
     try {
       // Get current GPS — attempt a fresh fix, but never invent coordinates.
@@ -475,6 +526,10 @@ export default function App() {
       formData.append('longitude', (longitude ?? 0).toString());
       formData.append('location_unavailable', String(locationUnavailable));
       formData.append('triggerType', triggerType);
+      formData.append('clientEventId', clientEventId);
+      formData.append('clientCreatedAt', localIsoTimestamp);
+      formData.append('timestamp', localIsoTimestamp);
+      formData.append('clientHour', String(clientHour));
       if (profile.language) {
           formData.append("language", profile.language);
       }
@@ -482,7 +537,7 @@ export default function App() {
         formData.append('audioTranscript', extraInfo);
       }
       if (audioBlob) {
-        formData.append('file', audioBlob, `voice_evidence_${Date.now()}.webm`);
+        formData.append('file', audioBlob, audioFileName || `voice_evidence_${triggerAtMs}.webm`);
       }
 
       const res = await incidentService.create(formData);
@@ -511,7 +566,7 @@ export default function App() {
     } catch (err: any) {
       console.error('[SOS] Failed to create incident:', err);
       // Delete the fallback: do NOT show fake active SOS with mock ID and score.
-      // Hold in persistent retry queue and transition to explicit failure screen with direct 112 dialler.
+      // Hold in persistent retry queue with idempotency key, original trigger time, and audio blob.
       const errorMsg =
         err?.response?.data?.message ||
         (!navigator.onLine
@@ -519,11 +574,18 @@ export default function App() {
           : err?.message || 'Emergency dispatch server unreachable.');
 
       const queued = enqueueAlert({
+        clientEventId,
+        createdAt: triggerAtMs,
+        clientCreatedAtIso: localIsoTimestamp,
+        clientHour,
         triggerType,
         latitude,
         longitude,
         locationUnavailable,
         audioTranscript: extraInfo,
+        language: profile.language ?? null,
+        audioBlob: audioBlob || null,
+        audioFileName,
         error: errorMsg,
       });
 
@@ -635,6 +697,18 @@ export default function App() {
         clearLocalSession();
       }
     }
+  };
+
+  const handleDeleteAccount = async () => {
+    const confirmed = window.confirm(
+      'Permanently delete your ARIA account, emergency contacts, and all stored incident/audio data? This cannot be undone.'
+    );
+    if (!confirmed) return;
+    await profileService.deleteAccount();
+    clearQueuedAlerts();
+    localStorage.removeItem('aria_user_profile_overrides');
+    localStorage.removeItem('aria_emergency_contacts');
+    clearLocalSession();
   };
 
   // ── Navigation helpers ──────────────────────────────────────────────────
@@ -941,6 +1015,7 @@ export default function App() {
             onUpdateProfile={handleUpdateProfile}
             onLogout={handleLogout}
             onLogoutAll={handleLogoutAll}
+            onDeleteAccount={handleDeleteAccount}
           />
         )}
 

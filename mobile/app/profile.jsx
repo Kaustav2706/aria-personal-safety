@@ -25,13 +25,36 @@ export default function Profile() {
     }
   }, []);
 
+const INVALID_MOBILE_PHONE_MSG =
+  'Enter a valid 10-digit Indian mobile number (starting 6-9) or international number with country code (e.g. +919876543210).';
+
+function normalizeMobilePhone(rawPhone) {
+  if (!rawPhone || typeof rawPhone !== 'string') return '';
+  let cleaned = rawPhone.trim().replace(/[\s\-\(\)\.]/g, '');
+  if (!cleaned || !/^\+?\d+$/.test(cleaned)) return '';
+  if (cleaned.startsWith('+')) {
+    if (cleaned.startsWith('+91')) return /^\+91[6-9]\d{9}$/.test(cleaned) ? cleaned : '';
+    return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : '';
+  }
+  if (cleaned.startsWith('0') && cleaned.length === 11) cleaned = cleaned.substring(1);
+  if (cleaned.startsWith('91') && cleaned.length === 12) return /^91[6-9]\d{9}$/.test(cleaned) ? `+${cleaned}` : '';
+  if (cleaned.length === 10) return /^[6-9]\d{9}$/.test(cleaned) ? `+91${cleaned}` : '';
+  return '';
+}
+
   const handleAddContact = () => {
     if (!newContactName || !newContactPhone) {
       Alert.alert('Required Info', 'Emergency contact needs both Name and Phone details.');
       return;
     }
 
-    setContacts(prev => [...prev, { name: newContactName, phone: newContactPhone }]);
+    const normalizedContact = normalizeMobilePhone(newContactPhone);
+    if (!normalizedContact) {
+      Alert.alert('Invalid Phone Number', INVALID_MOBILE_PHONE_MSG);
+      return;
+    }
+
+    setContacts(prev => [...prev, { name: newContactName.trim(), phone: normalizedContact }]);
     setNewContactName('');
     setNewContactPhone('');
   };
@@ -46,12 +69,18 @@ export default function Profile() {
       return;
     }
 
+    const normalizedUserPhone = normalizeMobilePhone(phone);
+    if (!normalizedUserPhone) {
+      Alert.alert('Invalid Phone Number', INVALID_MOBILE_PHONE_MSG);
+      return;
+    }
+
     setSaving(true);
     try {
       const token = session.token;
       const res = await axios.put(
         `${BACKEND_URL}/user/profile`,
-        { name, phone, emergencyContacts: contacts },
+        { name: name.trim(), phone: normalizedUserPhone, emergencyContacts: contacts },
         { headers: { Authorization: `Bearer ${token}` } }
       );
 

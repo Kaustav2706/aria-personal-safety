@@ -2,10 +2,11 @@ import React, { useState } from 'react';
 import { EmergencyContact } from '../types';
 import { UserPlus, Trash2, Phone, Shield, AlertCircle, Loader2 } from 'lucide-react';
 import { alertService } from '../services/api';
+import { normalizeAndValidatePhone, INVALID_PHONE_ERROR } from '../services/contacts';
 
 interface ContactsViewProps {
   contacts: EmergencyContact[];
-  onAddContact: (contact: Omit<EmergencyContact, 'id'>) => void;
+  onAddContact: (contact: Omit<EmergencyContact, 'id'>) => Promise<void> | void;
   onDeleteContact: (id: string) => void;
   userAvatar: string;
 }
@@ -15,38 +16,40 @@ export default function ContactsView({ contacts, onAddContact, onDeleteContact, 
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [error, setError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   const [callingId, setCallingId] = useState<string | null>(null);
 
-  const handleAdd = () => {
+  const handleAdd = async () => {
     setError('');
     if (!newName.trim() || !newPhone.trim()) {
       setError('Name and phone number are required.');
       return;
     }
 
-    let formattedPhone = newPhone.trim().replace(/[\s\-\(\)]/g, '');
-    if (formattedPhone.startsWith('0') && formattedPhone.length === 11) {
-      formattedPhone = formattedPhone.substring(1);
-    }
-    if (formattedPhone.length === 10 && !formattedPhone.startsWith('+')) {
-      formattedPhone = `+91${formattedPhone}`;
-    } else if (formattedPhone.startsWith('91') && formattedPhone.length === 12) {
-      formattedPhone = `+${formattedPhone}`;
-    } else if (!formattedPhone.startsWith('+')) {
-      formattedPhone = `+91${formattedPhone}`;
+    const formattedPhone = normalizeAndValidatePhone(newPhone);
+    if (!formattedPhone) {
+      setError(INVALID_PHONE_ERROR);
+      return;
     }
 
-    onAddContact({
-      name: newName.trim(),
-      phone: formattedPhone,
-      priority: 'High',
-      avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(newName.trim())}&background=2c1b1a&color=fadcd8&size=200`,
-    });
+    setIsSaving(true);
+    try {
+      await onAddContact({
+        name: newName.trim(),
+        phone: formattedPhone,
+        priority: 'High',
+        avatar: `https://ui-avatars.com/api/?name=${encodeURIComponent(newName.trim())}&background=2c1b1a&color=fadcd8&size=200`,
+      });
 
-    setNewName('');
-    setNewPhone('');
-    setShowAddForm(false);
+      setNewName('');
+      setNewPhone('');
+      setShowAddForm(false);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to save emergency contact.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleCallContact = async (contact: EmergencyContact) => {
@@ -132,9 +135,10 @@ export default function ContactsView({ contacts, onAddContact, onDeleteContact, 
             </button>
             <button
               onClick={handleAdd}
-              className="flex-1 h-11 rounded-xl bg-gradient-to-r from-secondary-container via-secondary to-secondary-container text-white font-black text-xs uppercase tracking-wider shadow-lg hover:shadow-[0_0_12px_rgba(51,148,241,0.25)] active:scale-[0.98] transition-all cursor-pointer shimmer animate-gradient-shift"
+              disabled={isSaving}
+              className="flex-1 h-11 rounded-xl bg-gradient-to-r from-secondary-container via-secondary to-secondary-container text-white font-black text-xs uppercase tracking-wider shadow-lg hover:shadow-[0_0_12px_rgba(51,148,241,0.25)] active:scale-[0.98] transition-all cursor-pointer shimmer animate-gradient-shift disabled:opacity-60"
             >
-              Add Contact
+              {isSaving ? 'Saving...' : 'Add Contact'}
             </button>
           </div>
         </div>

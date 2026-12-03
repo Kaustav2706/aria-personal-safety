@@ -117,7 +117,7 @@ export default function Dashboard() {
   const triggerSOSEvent = async (triggerType, baseRisk, transcript = '') => {
     setStatus('threat');
     setRiskScore(baseRisk);
-    
+
     const freshCoords = await syncCurrentLocation();
     const locationUnavailable = freshCoords?.unavailable ?? true;
 
@@ -152,14 +152,11 @@ export default function Dashboard() {
         // Only emit if we have a real fix — never send invented coordinates
         if (updatedCoords?.unavailable) return;
 
-        const mockVaryScore = Math.min(Math.max(baseRisk + Math.round((Math.random() - 0.5) * 8), 0), 100);
-        setRiskScore(mockVaryScore);
-
+        // Never invent or jitter risk scores in the UI; report real coordinates only.
         socketService.sendLocationUpdate({
           incidentId: incident.id,
           latitude: updatedCoords.latitude,
           longitude: updatedCoords.longitude,
-          riskScore: mockVaryScore
         });
       }, 3500);
 
@@ -188,7 +185,7 @@ export default function Dashboard() {
           <Text style={styles.salutation}>Hello, {session.user?.name || 'User'}</Text>
           <Text style={styles.subText}>ARIA Guardian Shield is monitoring.</Text>
         </View>
-        <TouchableOpacity 
+        <TouchableOpacity
           onPress={() => router.push('/profile')}
           style={styles.profileBtn}
         >

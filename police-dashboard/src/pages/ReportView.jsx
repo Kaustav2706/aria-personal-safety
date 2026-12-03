@@ -17,6 +17,7 @@ import {
   Lock 
 } from 'lucide-react';
 import { policeConfig, API_BASE } from '../api.js';
+import EvidenceAudioPlayer from '../components/EvidenceAudioPlayer.jsx';
 
 export default function ReportView() {
   const { id } = useParams();
@@ -93,18 +94,7 @@ export default function ReportView() {
   const { incident, user } = data;
   const isHighRisk = incident.riskScore >= 70;
   const riskColor = isHighRisk ? 'var(--color-danger)' : incident.riskScore >= 40 ? 'var(--color-warning)' : 'var(--color-success)';
-  const storedAudioUrl = incident.audioUrl || incident.audio_url || incident.audioFile || null;
-  let audioUrl = null;
-  if (storedAudioUrl) {
-    if (storedAudioUrl.startsWith('http://') || storedAudioUrl.startsWith('https://')) {
-      audioUrl = storedAudioUrl;
-    } else if (storedAudioUrl.startsWith('/')) {
-      const serverOrigin = new URL(API_BASE, window.location.origin).origin;
-      audioUrl = `${serverOrigin}${storedAudioUrl}`;
-    } else {
-      audioUrl = storedAudioUrl;
-    }
-  }
+  const hasAudio = Boolean(incident.hasAudio ?? incident.audioUrl ?? incident.audio_url ?? incident.audioFile);
 
 
   return (
@@ -200,15 +190,13 @@ export default function ReportView() {
           <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px', padding: '24px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {audioUrl ? <Volume2 size={16} style={{ color: 'var(--color-cyan)' }} /> : <VolumeX size={16} style={{ color: 'var(--text-muted)' }} />}
+                {hasAudio ? <Volume2 size={16} style={{ color: 'var(--color-cyan)' }} /> : <VolumeX size={16} style={{ color: 'var(--text-muted)' }} />}
                 <span style={{ fontSize: '0.9rem', fontWeight: 800, color: '#fff' }}>Acoustic Voice Evidence</span>
               </div>
             </div>
 
-            {audioUrl ? (
-              <audio controls preload="metadata" src={audioUrl} style={{ width: '100%' }}>
-                Your browser does not support audio playback.
-              </audio>
+            {hasAudio ? (
+              <EvidenceAudioPlayer incidentId={incident.id} />
             ) : (
               <div style={{
                 padding: '14px 18px',

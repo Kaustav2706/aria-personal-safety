@@ -9,6 +9,43 @@ import { profileService } from './api';
 
 const CONTACTS_KEY = 'aria_emergency_contacts';
 
+export const INVALID_PHONE_ERROR =
+  'Enter a valid 10-digit Indian mobile number (starting 6–9) or international number with country code (e.g. +1 555 123 4567).';
+
+/**
+ * Validates and normalizes a phone number to E.164 format.
+ * Returns null if the input is malformed, too short, non-numeric, or invalid.
+ */
+export function normalizeAndValidatePhone(rawPhone: string): string | null {
+  if (!rawPhone || typeof rawPhone !== 'string') return null;
+
+  let cleaned = rawPhone.trim().replace(/[\s\-\(\)\.]/g, '');
+  if (!cleaned || !/^\+?\d+$/.test(cleaned)) {
+    return null;
+  }
+
+  if (cleaned.startsWith('+')) {
+    if (cleaned.startsWith('+91')) {
+      return /^\+91[6-9]\d{9}$/.test(cleaned) ? cleaned : null;
+    }
+    return /^\+[1-9]\d{7,14}$/.test(cleaned) ? cleaned : null;
+  }
+
+  if (cleaned.startsWith('0') && cleaned.length === 11) {
+    cleaned = cleaned.substring(1);
+  }
+
+  if (cleaned.startsWith('91') && cleaned.length === 12) {
+    return /^91[6-9]\d{9}$/.test(cleaned) ? `+${cleaned}` : null;
+  }
+
+  if (cleaned.length === 10) {
+    return /^[6-9]\d{9}$/.test(cleaned) ? `+91${cleaned}` : null;
+  }
+
+  return null;
+}
+
 /** Sync local contacts up to the backend database */
 export async function syncContactsToBackend(contacts: EmergencyContact[]): Promise<boolean> {
   try {

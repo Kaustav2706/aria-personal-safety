@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ShieldCheck, User, Phone, Mail, Lock, CheckCircle, AlertCircle, ArrowRight } from 'lucide-react';
 import { authService } from '../services/api';
 import { setRefreshToken, setToken, setUser } from '../services/auth';
-import { getContacts } from '../services/contacts';
+import { getContacts, normalizeAndValidatePhone, INVALID_PHONE_ERROR } from '../services/contacts';
 
 interface SignupProps {
   onRegisterComplete: () => void;
@@ -28,13 +28,19 @@ export default function SignupView({ onRegisterComplete, onGoToLogin }: SignupPr
       return;
     }
 
+    const normalizedPhone = normalizeAndValidatePhone(phone);
+    if (!normalizedPhone) {
+      setError(INVALID_PHONE_ERROR);
+      return;
+    }
+
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       return;
     }
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
       return;
     }
 
@@ -44,7 +50,7 @@ export default function SignupView({ onRegisterComplete, onGoToLogin }: SignupPr
       const storedContacts = getContacts()
         .filter((c) => c.id !== '1' && c.id !== '2' && c.id !== '3')
         .map((c) => ({ name: c.name, phone: c.phone }));
-      const res = await authService.register(fullName, email, phone, password, storedContacts);
+      const res = await authService.register(fullName, email, normalizedPhone, password, storedContacts);
 
       if (res.data.success) {
         setToken(res.data.token);

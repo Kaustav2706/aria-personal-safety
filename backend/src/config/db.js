@@ -136,6 +136,8 @@ export async function initializeDatabase() {
         dispatch_after TIMESTAMPTZ,
         dispatch_claimed_at TIMESTAMPTZ,
         manual_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+        deleted_at TIMESTAMPTZ DEFAULT NULL,
+        purge_after TIMESTAMPTZ DEFAULT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
 
@@ -144,11 +146,20 @@ export async function initializeDatabase() {
       ALTER TABLE incidents ADD COLUMN IF NOT EXISTS dispatch_after TIMESTAMPTZ;
       ALTER TABLE incidents ADD COLUMN IF NOT EXISTS dispatch_claimed_at TIMESTAMPTZ;
       ALTER TABLE incidents ADD COLUMN IF NOT EXISTS manual_confirmed BOOLEAN NOT NULL DEFAULT FALSE;
+      ALTER TABLE incidents ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE incidents ADD COLUMN IF NOT EXISTS purge_after TIMESTAMPTZ DEFAULT NULL;
+      ALTER TABLE incidents ADD COLUMN IF NOT EXISTS client_event_id VARCHAR(100);
       ALTER TABLE incidents ALTER COLUMN latitude DROP NOT NULL;
       ALTER TABLE incidents ALTER COLUMN longitude DROP NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS incidents_user_client_event_idx
+        ON incidents (user_id, client_event_id)
+        WHERE client_event_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS incidents_pending_dispatch_idx
         ON incidents (dispatch_after)
         WHERE status IN ('pending_dispatch', 'dispatching');
+      CREATE INDEX IF NOT EXISTS incidents_deleted_purge_idx
+        ON incidents (purge_after)
+        WHERE deleted_at IS NOT NULL;
 
       CREATE TABLE IF NOT EXISTS location_history (
         id SERIAL PRIMARY KEY,

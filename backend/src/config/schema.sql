@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS incidents (
   dispatch_after TIMESTAMPTZ,
   dispatch_claimed_at TIMESTAMPTZ,
   manual_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+  deleted_at TIMESTAMPTZ DEFAULT NULL,
+  purge_after TIMESTAMPTZ DEFAULT NULL,
+  client_event_id VARCHAR(100),
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 

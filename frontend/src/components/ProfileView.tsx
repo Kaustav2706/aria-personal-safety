@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfile } from '../types';
-import { Edit2, Globe, BellRing, Users, Database, LogOut, MapPin, Phone } from 'lucide-react';
+import { Edit2, Globe, BellRing, Users, Database, LogOut, MapPin, Phone, Trash2, X } from 'lucide-react';
 import { profileService } from '../services/api';
 
 const LANGUAGE_OPTIONS: { code: string | null; label: string }[] = [
@@ -25,11 +25,15 @@ interface ProfileViewProps {
   onUpdateProfile: (updated: UserProfile) => void;
   onLogout: () => void;
   onLogoutAll: () => void;
+  onDeleteAccount: () => Promise<void>;
 }
 
-export default function ProfileView({ profile, onUpdateProfile, onLogout, onLogoutAll }: ProfileViewProps) {
+export default function ProfileView({ profile, onUpdateProfile, onLogout, onLogoutAll, onDeleteAccount }: ProfileViewProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [showDataModal, setShowDataModal] = useState(false);
+  const [dataSummary, setDataSummary] = useState<any>(null);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [loadedProfile, setLoadedProfile] = useState<UserProfile>(profile);
 
   // Form edit states
@@ -381,8 +385,12 @@ export default function ProfileView({ profile, onUpdateProfile, onLogout, onLogo
 
                 {/* Privacy details */}
                 <button 
-                  onClick={() => {
-                    alert('Private encryption active. All records local-host strictly secure.');
+                  onClick={async () => {
+                    setShowDataModal(true);
+                    try {
+                      const res = await profileService.getDataSummary();
+                      if (res.data?.success) setDataSummary(res.data.summary);
+                    } catch {}
                   }}
                   className="w-full flex items-center justify-between px-4 py-4 hover:bg-white/5 transition-colors group cursor-pointer"
                 >
@@ -390,13 +398,35 @@ export default function ProfileView({ profile, onUpdateProfile, onLogout, onLogo
                     <div className="w-10 h-10 rounded-full bg-surface-container-highest flex items-center justify-center">
                       <Database className="w-5 h-5 text-secondary" />
                     </div>
-                    <span className="font-semibold text-on-surface text-[15px]">Privacy &amp; Data</span>
+                    <span className="font-semibold text-on-surface text-[15px]">Privacy &amp; Stored Data</span>
                   </div>
                   <span className="text-on-surface-variant group-hover:translate-x-1 transition-transform">→</span>
                 </button>
 
               </div>
             </div>
+
+            {showDataModal && (
+              <div className="glass-card rounded-2xl border border-white/10 p-5 space-y-3 animate-in fade-in duration-200">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-black uppercase tracking-wider text-primary">What ARIA Stores About You</h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowDataModal(false)}
+                    className="p-1 text-on-surface-variant hover:text-white cursor-pointer"
+                    aria-label="Close stored data summary"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="text-xs text-on-surface-variant space-y-1.5">
+                  <p><strong className="text-on-surface">Profile:</strong> {dataSummary?.profile?.name || loadedProfile.name} ({dataSummary?.profile?.email || loadedProfile.email})</p>
+                  <p><strong className="text-on-surface">Emergency Contacts:</strong> {dataSummary?.emergencyContactsCount ?? '—'} saved contact(s)</p>
+                  <p><strong className="text-on-surface">Recorded Incidents:</strong> {dataSummary?.incidentsCount ?? '—'} incident(s) ({dataSummary?.recordedAudioCount ?? 0} encrypted audio clip(s))</p>
+                  <p className="text-[11px] opacity-75 pt-1">Audio evidence is encrypted at rest and automatically purged after retention expires, or removed immediately if you delete your account.</p>
+                </div>
+              </div>
+            )}
 
             {/* Logout bottom trigger */}
             <button 
@@ -412,6 +442,21 @@ export default function ProfileView({ profile, onUpdateProfile, onLogout, onLogo
             >
               <LogOut className="w-5 h-5" />
               <span>Sign out everywhere</span>
+            </button>
+            <button
+              disabled={deletingAccount}
+              onClick={async () => {
+                setDeletingAccount(true);
+                try {
+                  await onDeleteAccount();
+                } finally {
+                  setDeletingAccount(false);
+                }
+              }}
+              className="w-full flex items-center justify-center gap-3 py-4 rounded-xl border border-red-500/40 text-red-400 hover:bg-red-500/10 active:scale-[0.98] transition-all cursor-pointer font-bold mt-3 disabled:opacity-50"
+            >
+              <Trash2 className="w-5 h-5" />
+              <span>{deletingAccount ? 'Deleting Account & Data…' : 'Delete My Account & Data'}</span>
             </button>
 
             {/* Version label */}

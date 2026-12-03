@@ -30,20 +30,35 @@ export default function Onboarding() {
         session.user = res.data.user;
         router.replace('/dashboard');
       } else {
-        // Register user
+        // Validate user phone before sending
+        let cleaned = phone.trim().replace(/[\s\-\(\)\.]/g, '');
+        let normalizedPhone = '';
+        if (/^\+91[6-9]\d{9}$/.test(cleaned) || (/^\+[1-9]\d{7,14}$/.test(cleaned) && !cleaned.startsWith('+91'))) {
+          normalizedPhone = cleaned;
+        } else if (/^0[6-9]\d{9}$/.test(cleaned)) {
+          normalizedPhone = `+91${cleaned.slice(1)}`;
+        } else if (/^91[6-9]\d{9}$/.test(cleaned)) {
+          normalizedPhone = `+${cleaned}`;
+        } else if (/^[6-9]\d{9}$/.test(cleaned)) {
+          normalizedPhone = `+91${cleaned}`;
+        }
+        if (!normalizedPhone) {
+          Alert.alert('Invalid Phone', 'Enter a valid 10-digit Indian mobile number (starting 6-9) or international number with country code.');
+          setLoading(false);
+          return;
+        }
+
+        // Register user without invalid short-code dummy contacts
         const res = await axios.post(`${BACKEND_URL}/auth/register`, {
-          name,
-          email,
-          phone,
+          name: name.trim(),
+          email: email.trim(),
+          phone: normalizedPhone,
           password,
-          emergencyContacts: [
-            { name: 'Police Helpline', phone: '100' },
-            { name: 'Women Helpline', phone: '1091' }
-          ]
+          emergencyContacts: []
         });
         session.token = res.data.token;
         session.user = res.data.user;
-        Alert.alert('Account Created', 'Registration successful. Added baseline emergency helpers.');
+        Alert.alert('Account Created', 'Registration successful. Please add your emergency contacts in Profile.');
         router.replace('/dashboard');
       }
     } catch (err) {

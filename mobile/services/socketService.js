@@ -18,7 +18,8 @@ class SocketService {
         reconnectionDelay: 1500,
         reconnectionDelayMax: 5000,
         timeout: 20000,
-        auth: { token: authToken }
+        // Read latest session token dynamically on every reconnect attempt
+        auth: (cb) => cb({ token: session?.token || authToken })
       });
 
       this.socket.on('connect', () => {

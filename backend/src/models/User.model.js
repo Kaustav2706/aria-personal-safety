@@ -7,6 +7,17 @@ export class User {
 
     const userId = crypto.randomUUID();
 
+    const normalizedContacts = [];
+    for (const contact of emergencyContacts || []) {
+      const normPhone = normalizePhoneNumber(contact?.phone);
+      if (!normPhone) {
+        const err = new Error(`Invalid phone number for emergency contact "${contact?.name || 'Emergency Contact'}"`);
+        err.statusCode = 400;
+        throw err;
+      }
+      normalizedContacts.push({ name: contact.name, phone: normPhone });
+    }
+
     if (dbMode === 'memory') {
       const newUser = {
         id: userId,
@@ -16,12 +27,12 @@ export class User {
         passwordHash,
         role,
         language: language || null,
-        emergencyContacts: emergencyContacts.map(c => ({ name: c.name, phone: c.phone })),
+        emergencyContacts: normalizedContacts,
         createdAt: new Date().toISOString()
       };
       memoryStore.users.push(newUser);
 
-      emergencyContacts.forEach(contact => {
+      normalizedContacts.forEach(contact => {
         memoryStore.contacts.push({ user_id: userId, name: contact.name, phone: contact.phone });
       });
 
@@ -43,15 +54,14 @@ export class User {
       const user = userRes.rows[0];
 
       const savedContacts = [];
-      if (emergencyContacts && emergencyContacts.length > 0) {
-        for (const contact of emergencyContacts) {
-          const normPhone = normalizePhoneNumber(contact.phone);
+      if (normalizedContacts.length > 0) {
+        for (const contact of normalizedContacts) {
           const contactQuery = `
             INSERT INTO emergency_contacts (user_id, name, phone)
             VALUES ($1, $2, $3)
             RETURNING name, phone
           `;
-          const contactRes = await client.query(contactQuery, [userId, contact.name, normPhone]);
+          const contactRes = await client.query(contactQuery, [userId, contact.name, contact.phone]);
           savedContacts.push(contactRes.rows[0]);
         }
       }
@@ -142,6 +152,20 @@ export class User {
   }
 
   static async update(id, updates) {
+    let normalizedContacts = null;
+    if (updates.emergencyContacts) {
+      normalizedContacts = [];
+      for (const contact of updates.emergencyContacts) {
+        const normPhone = normalizePhoneNumber(contact?.phone);
+        if (!normPhone) {
+          const err = new Error(`Invalid phone number for emergency contact "${contact?.name || 'Emergency Contact'}"`);
+          err.statusCode = 400;
+          throw err;
+        }
+        normalizedContacts.push({ name: contact.name, phone: normPhone });
+      }
+    }
+
     if (dbMode === 'memory') {
       const idx = memoryStore.users.findIndex(u => u.id === id);
       if (idx === -1) return null;
@@ -150,7 +174,7 @@ export class User {
       if (updates.phone) memoryStore.users[idx].phone = updates.phone;
       if (updates.language !== undefined) memoryStore.users[idx].language = updates.language || null;
 
-      if (updates.emergencyContacts) {
+      if (normalizedContacts) {
         // Delete contacts
         for (let i = memoryStore.contacts.length - 1; i >= 0; i--) {
           if (memoryStore.contacts[i].user_id === id) {
@@ -158,10 +182,10 @@ export class User {
           }
         }
         // Insert contacts
-        updates.emergencyContacts.forEach(contact => {
+        normalizedContacts.forEach(contact => {
           memoryStore.contacts.push({ user_id: id, name: contact.name, phone: contact.phone });
         });
-        memoryStore.users[idx].emergencyContacts = updates.emergencyContacts.map(c => ({ name: c.name, phone: c.phone }));
+        memoryStore.users[idx].emergencyContacts = normalizedContacts;
       }
 
       saveMemoryStore();
@@ -210,18 +234,17 @@ export class User {
         return null;
       }
 
-      if (updates.emergencyContacts) {
+      if (normalizedContacts) {
         await client.query('DELETE FROM emergency_contacts WHERE user_id = $1', [id]);
 
         const contacts = [];
-        for (const contact of updates.emergencyContacts) {
-          const normPhone = normalizePhoneNumber(contact.phone);
+        for (const contact of normalizedContacts) {
           const insertContactQuery = `
             INSERT INTO emergency_contacts (user_id, name, phone) 
             VALUES ($1, $2, $3) 
             RETURNING name, phone
           `;
-          const res = await client.query(insertContactQuery, [id, contact.name, normPhone]);
+          const res = await client.query(insertContactQuery, [id, contact.name, contact.phone]);
           contacts.push(res.rows[0]);
         }
         user.emergencyContacts = contacts;
@@ -232,6 +255,38 @@ export class User {
 
       await client.query('COMMIT');
       return user;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  /**
+   * Permanently deletes a user account and associated contacts/monitoring sessions.
+   */
+  static async delete(id) {
+    if (dbMode === 'memory') {
+      const idx = memoryStore.users.findIndex((u) => u.id === id);
+      if (idx === -1) return false;
+      memoryStore.users.splice(idx, 1);
+      memoryStore.contacts = (memoryStore.contacts || []).filter((c) => c.user_id !== id);
+      memoryStore.sessions = (memoryStore.sessions || []).filter((s) => s.userId !== id);
+      memoryStore.authSessions = (memoryStore.authSessions || []).filter((s) => s.userId !== id);
+      saveMemoryStore();
+      return true;
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM emergency_contacts WHERE user_id = $1', [id]);
+      await client.query('DELETE FROM monitoring_sessions WHERE user_id = $1', [id]);
+      await client.query('DELETE FROM auth_sessions WHERE user_id = $1', [id]);
+      const res = await client.query('DELETE FROM users WHERE id = $1', [id]);
+      await client.query('COMMIT');
+      return res.rowCount > 0;
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;

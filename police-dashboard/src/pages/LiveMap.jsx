@@ -21,16 +21,7 @@ import {
 } from 'lucide-react';
 import { policeConfig, API_BASE, createPoliceSocket } from '../api.js';
 import { reverseGeocode } from '../services/geocode.js';
-
-const resolveAudioUrl = (url) => {
-  if (!url) return null;
-  if (url.startsWith('http://') || url.startsWith('https://')) return url;
-  if (url.startsWith('/')) {
-    const serverOrigin = new URL(API_BASE, window.location.origin).origin;
-    return `${serverOrigin}${url}`;
-  }
-  return url;
-};
+import EvidenceAudioPlayer from '../components/EvidenceAudioPlayer.jsx';
 
 export default function LiveMap() {
   const navigate = useNavigate();
@@ -249,6 +240,21 @@ export default function LiveMap() {
           ? { ...inc, latitude: data.latitude, longitude: data.longitude, riskScore: data.riskScore || inc.riskScore }
           : inc
       ));
+      setSelectedIncident((prev) => (
+        prev && prev.id === data.incidentId
+          ? { ...prev, latitude: data.latitude, longitude: data.longitude, riskScore: data.riskScore || prev.riskScore }
+          : prev
+      ));
+    });
+
+    socket.on('incidentUpdated', (updatedIncident) => {
+      if (!updatedIncident?.id) return;
+      setIncidents((prev) => prev.map(inc =>
+        inc.id === updatedIncident.id ? { ...inc, ...updatedIncident } : inc
+      ));
+      setSelectedIncident((prev) => (
+        prev && prev.id === updatedIncident.id ? { ...prev, ...updatedIncident } : prev
+      ));
     });
 
     return () => { socket.disconnect(); };
@@ -322,6 +328,16 @@ export default function LiveMap() {
       const first = validActiveIncidents[0];
       mapInstance.current.setView([parseFloat(first.latitude), parseFloat(first.longitude)], 14);
       setSelectedIncident(first);
+    } else if (selectedIncident) {
+      const refreshedSelected = incidents.find((i) => i.id === selectedIncident.id);
+      if (refreshedSelected && (
+        refreshedSelected.latitude !== selectedIncident.latitude ||
+        refreshedSelected.longitude !== selectedIncident.longitude ||
+        refreshedSelected.riskScore !== selectedIncident.riskScore ||
+        refreshedSelected.status !== selectedIncident.status
+      )) {
+        setSelectedIncident(refreshedSelected);
+      }
     }
   }, [incidents]);
 
@@ -519,17 +535,12 @@ export default function LiveMap() {
                   </span>
                 </div>
               )}
-              {selectedIncident.audioUrl && (
+              {(selectedIncident.hasAudio ?? selectedIncident.audioUrl) && (
                 <div style={{ marginTop: '2px' }}>
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.65rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', display: 'flex', alignItems: 'center', gap: '5px', marginBottom: '4px' }}>
                     <Volume2 size={12} style={{ color: 'var(--color-cyan)' }} /> Acoustic Voice Evidence
                   </span>
-                  <audio 
-                    controls 
-                    preload="metadata" 
-                    src={resolveAudioUrl(selectedIncident.audioUrl)} 
-                    style={{ width: '100%', height: '36px', borderRadius: '8px', outline: 'none' }} 
-                  />
+                  <EvidenceAudioPlayer incidentId={selectedIncident.id} compact />
                 </div>
               )}
             </div>

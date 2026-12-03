@@ -87,6 +87,8 @@ export const profileService = {
     emergencyContacts?: Array<{ name: string; phone: string }>;
     language?: string | null;
   }) => api.put('/api/user/profile', data),
+  getDataSummary: () => api.get('/api/user/data-summary'),
+  deleteAccount: () => api.delete('/api/user/account'),
 };
 
 export const monitoringService = {

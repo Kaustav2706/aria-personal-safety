@@ -29,11 +29,35 @@ router.get('/stream', (req, res) => {
     const totalLength = buffer.length;
 
     if (range) {
-      const parts = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(parts[0], 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : totalLength - 1;
-      const chunkSize = (end - start) + 1;
+      const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+      if (!match || (!match[1] && !match[2])) {
+        res.set('Content-Range', `bytes */${totalLength}`);
+        return res.status(416).json({ success: false, message: 'Invalid byte range' });
+      }
 
+      let start;
+      let end;
+      if (!match[1] && match[2]) {
+        // Suffix byte range (e.g. bytes=-500 -> last 500 bytes, sent by Safari/iOS)
+        const suffixLength = parseInt(match[2], 10);
+        if (isNaN(suffixLength) || suffixLength <= 0 || totalLength === 0) {
+          res.set('Content-Range', `bytes */${totalLength}`);
+          return res.status(416).json({ success: false, message: 'Range not satisfiable' });
+        }
+        start = Math.max(0, totalLength - suffixLength);
+        end = totalLength - 1;
+      } else {
+        start = parseInt(match[1], 10);
+        end = match[2] ? parseInt(match[2], 10) : totalLength - 1;
+        end = Math.min(end, totalLength - 1);
+      }
+
+      if (isNaN(start) || isNaN(end) || start < 0 || start > end || start >= totalLength) {
+        res.set('Content-Range', `bytes */${totalLength}`);
+        return res.status(416).json({ success: false, message: 'Range not satisfiable' });
+      }
+
+      const chunkSize = (end - start) + 1;
       const subBuffer = buffer.subarray(start, end + 1);
 
       res.writeHead(206, {

@@ -6,11 +6,42 @@
  */
 
 import { io, type Socket } from 'socket.io-client';
-import { getToken } from './auth';
+import { getRefreshToken, getToken, logout, setRefreshToken, setToken } from './auth';
+import { authService } from './api';
 
 const SOCKET_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001';
 
 let socket: Socket | null = null;
+let refreshingPromise: Promise<boolean> | null = null;
+
+async function refreshSocketSession(): Promise<boolean> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return false;
+  if (refreshingPromise) return refreshingPromise;
+
+  refreshingPromise = authService
+    .refresh(refreshToken)
+    .then((res) => {
+      if (res.data?.token) {
+        setToken(res.data.token);
+        if (res.data.refreshToken) {
+          setRefreshToken(res.data.refreshToken);
+        }
+        return true;
+      }
+      return false;
+    })
+    .catch(() => {
+      logout();
+      window.dispatchEvent(new CustomEvent('aria:unauthorized'));
+      return false;
+    })
+    .finally(() => {
+      refreshingPromise = null;
+    });
+
+  return refreshingPromise;
+}
 
 /** Connect to the Socket.IO server (requires a valid JWT in localStorage) */
 export function connectSocket(): Socket {
@@ -19,8 +50,9 @@ export function connectSocket(): Socket {
   socket = io(SOCKET_URL, {
     transports: ['websocket', 'polling'],
     reconnection: true,
-    reconnectionAttempts: 10,
+    reconnectionAttempts: Infinity,
     reconnectionDelay: 2000,
+    reconnectionDelayMax: 5000,
     // Pass the token as a function so every reconnect reads the current renewed token
     auth: (cb: (data: { token: string | null }) => void) => {
       cb({ token: getToken() });
@@ -35,8 +67,15 @@ export function connectSocket(): Socket {
     console.log('[SOCKET.IO] Disconnected:', reason);
   });
 
-  socket.on('connect_error', (err) => {
+  socket.on('connect_error', async (err) => {
     console.warn('[SOCKET.IO] Connection error:', err.message);
+    const msg = err?.message || '';
+    if (msg.includes('expired') || msg.includes('invalid') || msg.includes('Authentication')) {
+      const refreshed = await refreshSocketSession();
+      if (refreshed && socket && !socket.connected) {
+        socket.connect();
+      }
+    }
   });
 
   return socket;

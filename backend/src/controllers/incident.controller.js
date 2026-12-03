@@ -8,8 +8,27 @@ import {StorageService} from "../services/storageService.js";
 import {dispatchTieredAlerts} from "../config/alertConfig.js";
 import {asyncHandler} from "../middleware/asyncHandler.js";
 import {pool, dbMode, memoryStore, saveMemoryStore} from "../config/db.js";
+import {announceIncidentCreated, announceIncidentResolved} from "../sockets/liveTracking.js";
 import path from "path";
 import crypto from "crypto";
+
+function resolveClientLocalHour(rawClientHour, rawTimestamp) {
+    if (rawClientHour !== undefined && rawClientHour !== null && rawClientHour !== "") {
+        const parsedHour = parseInt(String(rawClientHour), 10);
+        if (!Number.isNaN(parsedHour) && parsedHour >= 0 && parsedHour <= 23) {
+            return parsedHour;
+        }
+    }
+    if (typeof rawTimestamp === "string" && rawTimestamp.trim()) {
+        // Parse explicit HH from client ISO string (preserving client wall-clock timezone)
+        const isoMatch = /T(\d{2}):\d{2}/.exec(rawTimestamp.trim());
+        if (isoMatch) {
+            const h = parseInt(isoMatch[1], 10);
+            if (!Number.isNaN(h) && h >= 0 && h <= 23) return h;
+        }
+    }
+    return new Date().getHours();
+}
 
 // Fixed high risk score assigned to all manual SOS requests (person deliberately asking for help).
 // Independent of client payload and immune to random jitter or speech distress model false negatives.
@@ -26,9 +45,35 @@ export const createIncident = asyncHandler(async (req, res) => {
         motion_anomaly,
         location_unavailable,
         locationUnavailable,
+        clientEventId,
+        clientCreatedAt,
+        timestamp,
+        clientHour,
     } = req.body;
     const hasMotionAnomaly =
         motionAnomaly === "true" || motionAnomaly === true || motion_anomaly === "true" || motion_anomaly === true;
+
+    const cleanClientEventId =
+        typeof clientEventId === "string" && clientEventId.trim() ? clientEventId.trim() : null;
+    if (cleanClientEventId) {
+        const existingIncident = await Incident.findByClientEventId(userId, cleanClientEventId);
+        if (existingIncident) {
+            return res.status(200).json({
+                success: true,
+                deduplicated: true,
+                message: "Emergency incident already recorded for this SOS event",
+                incident: existingIncident,
+            });
+        }
+    }
+
+    const effectiveTimestamp =
+        typeof timestamp === "string" && timestamp.trim()
+            ? timestamp.trim()
+            : typeof clientCreatedAt === "string" && clientCreatedAt.trim()
+            ? clientCreatedAt.trim()
+            : null;
+    const effectiveLocalHour = resolveClientLocalHour(clientHour, effectiveTimestamp);
 
     const isLocationUnavailable =
         location_unavailable === "true" ||
@@ -76,9 +121,12 @@ export const createIncident = asyncHandler(async (req, res) => {
                 longitude: incidentLng || 0.0,
                 isIsolated: isIsolated === "true" || isIsolated === true,
                 motionAnomaly: hasMotionAnomaly,
+                timestamp: effectiveTimestamp,
                 // Pass the user's preferred language so Whisper doesn't silently fall back to English.
                 // null/undefined => let Whisper auto-detect from the recording.
                 language: user.language || null,
+                userId,
+                priority: "high",
             });
 
             analysisAvailable = analysis.available;
@@ -89,8 +137,7 @@ export const createIncident = asyncHandler(async (req, res) => {
             let calculatedScore = 50;
             if (effectiveTriggerType === "audio") calculatedScore = 70;
             if (effectiveTriggerType === "motion") calculatedScore = 65;
-            const currentHour = new Date().getHours();
-            if (currentHour >= 20 || currentHour < 5) calculatedScore += 10;
+            if (effectiveLocalHour >= 20 || effectiveLocalHour < 5) calculatedScore += 10;
             if (isIsolated === "true" || isIsolated === true) calculatedScore += 10;
             calculatedScore = Math.min(calculatedScore, 100);
 
@@ -111,8 +158,7 @@ export const createIncident = asyncHandler(async (req, res) => {
             if (effectiveTriggerType === "audio") calculatedScore = 70;
             if (effectiveTriggerType === "motion") calculatedScore = 65;
 
-            const currentHour = new Date().getHours();
-            if (currentHour >= 20 || currentHour < 5) calculatedScore += 10;
+            if (effectiveLocalHour >= 20 || effectiveLocalHour < 5) calculatedScore += 10;
             if (isIsolated === "true" || isIsolated === true) calculatedScore += 10;
 
             finalRiskScore = Math.min(calculatedScore, 100);
@@ -137,7 +183,7 @@ export const createIncident = asyncHandler(async (req, res) => {
         }
     }
 
-    // 2. Save incident to PostgreSQL — record that it was manual
+    // 2. Save incident to PostgreSQL — preserve original trigger time & client idempotency key
     const incident = await Incident.create({
         userId,
         status: "active",
@@ -147,6 +193,8 @@ export const createIncident = asyncHandler(async (req, res) => {
         riskScore: finalRiskScore,
         audioTranscript: finalTranscript,
         audioUrl,
+        clientEventId: cleanClientEventId,
+        createdAt: clientCreatedAt || null,
     });
     // Transcribe manual SOS audio in the background.
     // Never delay emergency alert dispatch for transcription.
@@ -163,7 +211,10 @@ export const createIncident = asyncHandler(async (req, res) => {
                     longitude: incidentLng || 0.0,
                     isIsolated: false,
                     motionAnomaly: false,
+                    timestamp: effectiveTimestamp,
                     language: user.language || null,
+                    userId,
+                    priority: "high",
                 });
 
                 const transcript = (analysis.transcript || "").trim();
@@ -188,10 +239,10 @@ export const createIncident = asyncHandler(async (req, res) => {
 
     // dispatchTieredAlerts automatically persists per-recipient delivery outcomes on the incident record.
 
-    // 4. Emit live update through Sockets
+    // 4. Emit live update strictly to dispatchers and victim owner room (never io.emit)
     const io = req.app.get("io");
     if (io) {
-        io.emit("incidentCreated", {
+        announceIncidentCreated(io, {
             ...incident,
             userName: user.name,
             userPhone: user.phone,
@@ -319,10 +370,10 @@ export const resolveIncident = asyncHandler(async (req, res) => {
         await redisDel(`incident:cooldown:${userId}`);
     } catch {}
 
-    // Broadcast socket resolution update
+    // Broadcast socket resolution update strictly to dispatchers, incident room, and victim owner
     const io = req.app.get("io");
     if (io) {
-        io.emit("incidentResolved", {incidentId: id});
+        announceIncidentResolved(io, id, incident.userId);
     }
 
     return res.status(200).json({
