@@ -1,8 +1,12 @@
 import axios from 'axios';
 import io from 'socket.io-client';
+import bcrypt from 'bcryptjs';
+import { initializeDatabase } from '../config/db.js';
+import { User } from '../models/User.model.js';
 
-const API_BASE = 'http://localhost:5001/api';
-const SOCKET_URL = 'http://localhost:5001';
+const PORT = process.env.PORT || 5001;
+const SOCKET_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
+const API_BASE = `${SOCKET_URL}/api`;
 
 function pass(name, detail = '') {
   console.log(`  \x1b[32m✔ PASS\x1b[0m [${name}] ${detail}`);
@@ -18,43 +22,39 @@ async function runPoliceE2E() {
   console.log('🚨 ARIA POLICE DASHBOARD & END-TO-END VERIFICATION');
   console.log('======================================================\n');
 
+  await initializeDatabase();
+
   // 1. Health check
   console.log('1️⃣ Checking backend health...');
-  const healthRes = await axios.get('http://localhost:5001/health');
+  const healthRes = await axios.get(`${SOCKET_URL}/health`);
   if (healthRes.data?.status === 'ONLINE') {
     pass('Backend Health Check', `Status: ${healthRes.data.status}, dbMode: ${healthRes.data.dbMode}`);
   } else {
     fail('Backend Health Check', JSON.stringify(healthRes.data));
   }
 
-  // 2. Register & Authenticate Police Officer
-  console.log('\n2️⃣ Registering & Authenticating Police Dispatcher...');
+  // 2. Provision & Authenticate Police Officer (public self-signup is disabled per N1)
+  console.log('\n2️⃣ Provisioning & Authenticating Police Dispatcher...');
   const officerEmail = `officer_${Date.now()}@police.gov.in`;
   const officerPassword = 'PoliceSecure@2026!';
+  const passwordHash = await bcrypt.hash(officerPassword, 10);
 
-  const regOfficerRes = await axios.post(`${API_BASE}/auth/register`, {
+  const provisionedOfficer = await User.create({
     name: 'Inspector Vikram Rao',
     email: officerEmail,
     phone: '+919876543210',
-    password: officerPassword,
+    passwordHash,
     role: 'police'
   });
 
-  const officerToken = regOfficerRes.data.token;
-  const officerId = regOfficerRes.data.user.id;
-  if (regOfficerRes.data.user.role === 'police' && officerToken) {
-    pass('Officer Registration', `Role: ${regOfficerRes.data.user.role}, ID: ${officerId}`);
-  } else {
-    fail('Officer Registration', JSON.stringify(regOfficerRes.data));
-  }
-
-  // Verify login endpoint
   const loginRes = await axios.post(`${API_BASE}/auth/login`, {
     email: officerEmail,
     password: officerPassword
   });
-  if (loginRes.data.user.role === 'police' && loginRes.data.token) {
-    pass('Officer Login', `Authenticated successfully via /auth/login`);
+  const officerToken = loginRes.data.token;
+  const officerId = loginRes.data.user.id || provisionedOfficer.id;
+  if (loginRes.data.user.role === 'police' && officerToken) {
+    pass('Officer Login', `Authenticated successfully via /auth/login (ID: ${officerId})`);
   } else {
     fail('Officer Login', JSON.stringify(loginRes.data));
   }

@@ -48,3 +48,4 @@
 ## Mobile (`mobile/`)
 
 - `app/` (`dashboard.jsx`, `profile.jsx`, `onboarding.jsx`, `index.jsx`, `_layout.jsx`), `components/`, `services/` (`audioDetection.js`, `locationService.js`, `motionDetection.js`, `socketService.js`)
+

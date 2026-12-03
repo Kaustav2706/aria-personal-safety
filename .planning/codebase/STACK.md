@@ -44,3 +44,4 @@ ARIA (Autonomous Response & Incident Assistant) is a polyglot monorepo composed 
 - Container orchestration via `docker-compose.yml` (PostgreSQL 15 Alpine, backend, AI engine)
 - Cloud deployment configs: `railway.json` (`NODE_ENV=production npm run start:backend:prod`), `backend/Dockerfile`, `ai-engine/Dockerfile`
 - Environment contract documented in `.env.example` (`DATABASE_URL`, `JWT_SECRET`, `EVIDENCE_KEY`, R2/S3 credentials, `AI_ENGINE_SECRET`, Twilio, Firebase, `BACKEND_URL`)
+

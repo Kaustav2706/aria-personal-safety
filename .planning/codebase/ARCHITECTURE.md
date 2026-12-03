@@ -39,3 +39,4 @@
    - Shared `validateAndRecordLocationUpdate` handles both HTTP `/api/location/update` and Socket `locationUpdate`, supporting coarse-to-GPS accuracy snap recovery and consecutive-fix lock recovery.
 4. **Data Lifecycle & Deletion (`deletedIncidentPurger.js`, `user.controller.js`)**:
    - Incident deletion soft-deletes rows (`deleted_at`, `purge_after`) and purges audio + rows hourly; `DELETE /api/user/account` revokes sessions, purges user incidents/audio, and deletes the user record.
+

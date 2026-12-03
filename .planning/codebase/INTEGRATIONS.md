@@ -38,3 +38,4 @@
 
 - **OpenStreetMap / OSRM / Nominatim / Leaflet**:
   - `frontend/src/components/SafeRideView.tsx` and `police-dashboard/src/pages/LiveMap.jsx` render Leaflet maps; `police-dashboard/src/services/geocode.js` performs reverse geocoding.
+

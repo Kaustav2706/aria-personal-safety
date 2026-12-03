@@ -30,3 +30,4 @@ The core web + backend + AI pipeline builds cleanly and passes all unit and inte
    - `frontend/` and `police-dashboard/` currently rely on Vite/TypeScript build verification and lack isolated Vitest/Playwright component or browser E2E suites.
 4. **Audio Seeking Memory Footprint (`backend/src/routes/evidence.routes.js` & `storageService.js`)**:
    - HTTP byte-range (`206` / `416`) requests are correctly handled, but `StorageService.verifyAndRetrieveEvidence` currently reads/decrypts the entire clip into a `Buffer` before slicing. Acceptable for short 20s distress clips, but would not scale to long multi-hour recordings without chunked encryption/streaming.
+

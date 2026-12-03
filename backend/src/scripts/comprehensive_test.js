@@ -2,14 +2,17 @@ import axios from 'axios';
 import io from 'socket.io-client';
 import fs from 'fs';
 import path from 'path';
+import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
+import { initializeDatabase } from '../config/db.js';
+import { User } from '../models/User.model.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const BASE_URL = 'http://localhost:5001';
+const BASE_URL = process.env.BASE_URL || `http://localhost:${process.env.PORT || 5001}`;
 const API_URL = `${BASE_URL}/api`;
-const AI_URL = 'http://127.0.0.1:8000';
+const AI_URL = process.env.AI_ENGINE_URL || 'http://127.0.0.1:8000';
 
 let passedTests = 0;
 let failedTests = 0;
@@ -182,22 +185,29 @@ async function runFullAppTestSuite() {
   let officerId = null;
 
   try {
-    const regOfficerRes = await axios.post(`${API_URL}/auth/register`, {
+    await initializeDatabase();
+    const officerPassword = 'PoliceOfficerSecret123!';
+    const passwordHash = await bcrypt.hash(officerPassword, 10);
+    await User.create({
       name: 'Inspector Vikram Singh',
       email: officerEmail,
       phone: '+919988776655',
-      password: 'PoliceOfficerSecret123!',
+      passwordHash,
       role: 'police'
     });
-    officerToken = regOfficerRes.data.token;
-    officerId = regOfficerRes.data.user?.id;
-    if (officerToken && regOfficerRes.data.user?.role === 'police') {
-      pass('Police Dispatcher Registration', `Officer ID: ${officerId}, role='police'`);
+    const loginOfficerRes = await axios.post(`${API_URL}/auth/login`, {
+      email: officerEmail,
+      password: officerPassword
+    });
+    officerToken = loginOfficerRes.data.token;
+    officerId = loginOfficerRes.data.user?.id;
+    if (officerToken && loginOfficerRes.data.user?.role === 'police') {
+      pass('Police Dispatcher Auth', `Officer ID: ${officerId}, role='police'`);
     } else {
-      fail('Police Dispatcher Registration', regOfficerRes.data);
+      fail('Police Dispatcher Auth', loginOfficerRes.data);
     }
   } catch (err) {
-    fail('Police Dispatcher Registration', err);
+    fail('Police Dispatcher Auth', err);
   }
 
   try {

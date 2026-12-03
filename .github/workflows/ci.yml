@@ -1,0 +1,74 @@
+name: ARIA CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgrespassword
+          POSTGRES_DB: aria
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Run backend verification suite
+        working-directory: backend
+        env:
+          NODE_ENV: development
+          PORT: 5001
+          DATABASE_URL: postgresql://postgres:postgrespassword@localhost:5432/aria
+          JWT_SECRET: ci_test_jwt_secret_key_for_github_actions
+          EVIDENCE_KEY: ci_test_evidence_encryption_key_32bytes
+        run: npm test
+
+  ai-engine-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install minimal AI test dependencies
+        run: python -m pip install --upgrade pip numpy pydantic
+      - name: Run AI Engine unit tests
+        working-directory: ai-engine
+        env:
+          AI_ENGINE_SECRET: ci_test_ai_engine_secret
+        run: python -m unittest test_tone_calibration.py
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build user frontend
+        working-directory: frontend
+        run: npm ci && npm run build
+      - name: Build police dashboard
+        working-directory: police-dashboard
+        run: npm ci && npm run build
+

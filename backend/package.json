@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node src/app.js",
     "dev": "nodemon --ignore memory_db.json --ignore uploads/ src/app.js",
-    "db:seed": "node src/scripts/seed.js"
+    "db:seed": "node src/scripts/seed.js",
+    "test": "node src/scripts/verify_fix.js",
+    "test:e2e": "node src/scripts/comprehensive_test.js"
   },
   "dependencies": {
     "axios": "^1.17.0",
