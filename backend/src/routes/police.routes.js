@@ -15,6 +15,7 @@ import { Router } from 'express';
 import {
   getPoliceIncidents,
   getPoliceIncidentById,
+  getPoliceIncidentEvidenceUrl,
   resolvePoliceIncident,
   generatePoliceReport,
   deletePoliceIncident,
@@ -32,6 +33,9 @@ router.get('/audit', policeAuth, getPoliceAuditLogs);
 
 // GET /api/police/incidents/:id — Single incident detail with user info and audit trail
 router.get('/incidents/:id', policeAuth, getPoliceIncidentById);
+
+// GET /api/police/incidents/:id/evidence-url — Fresh signed audio playback link on demand
+router.get('/incidents/:id/evidence-url', policeAuth, getPoliceIncidentEvidenceUrl);
 
 // PUT /api/police/incidents/:id/resolve — Resolve any incident
 router.put('/incidents/:id/resolve', policeAuth, resolvePoliceIncident);

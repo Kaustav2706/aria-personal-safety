@@ -9,6 +9,8 @@
     "install:dashboard": "cd police-dashboard && npm install",
     "install:mobile": "cd mobile && npm install",
     "start:backend": "cd backend && npm run dev",
+    "start:backend:prod": "cd backend && npm start",
+    "test": "cd backend && npm test",
     "start:dashboard": "cd police-dashboard && npm run dev",
     "start:mobile": "cd mobile && npm start"
   }

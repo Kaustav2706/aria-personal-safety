@@ -4,7 +4,7 @@
     "builder": "NIXPACKS"
   },
   "deploy": {
-    "startCommand": "npm run start:backend",
+    "startCommand": "NODE_ENV=production npm run start:backend:prod",
     "restartPolicyType": "ON_FAILURE",
     "restartPolicyMaxRetries": 5
   }

@@ -1,6 +1,7 @@
 import { Incident } from '../models/Incident.model.js';
 import { User } from '../models/User.model.js';
 import { dispatchTieredAlerts } from '../config/alertConfig.js';
+import { announceIncidentCreated } from '../sockets/liveTracking.js';
 
 const POLL_INTERVAL_MS = 1000;
 let polling = false;
@@ -15,7 +16,7 @@ export async function dispatchClaimedIncident(incident, io) {
     await dispatchTieredAlerts({ user, incident, manualConfirmed: incident.manualConfirmed === true });
     const activeIncident = await Incident.completeMonitoringDispatch(incident.id);
     if (activeIncident && io) {
-      io.emit('incidentCreated', {
+      announceIncidentCreated(io, {
         ...activeIncident,
         userName: user.name,
         userPhone: user.phone

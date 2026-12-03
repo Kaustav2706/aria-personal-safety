@@ -2,9 +2,42 @@ import { Incident } from '../models/Incident.model.js';
 import { User } from '../models/User.model.js';
 import { AuthSession } from '../models/AuthSession.model.js';
 import { TwilioService } from '../services/twilioService.js';
+import { validateAndRecordLocationUpdate } from '../utils/locationUtils.js';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'aria_secure_jwt_secret_key_change_me';
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is required');
+  }
+  return secret;
+}
+
+/**
+ * Broadcasts incident creation strictly to verified police dispatchers and the victim's own user room.
+ * Never broadcasts globally via io.emit.
+ */
+export function announceIncidentCreated(io, payload) {
+  if (!io || !payload || typeof io.to !== 'function') return;
+  io.to('dispatchers').emit('incidentCreated', payload);
+  if (payload.userId) {
+    io.to(`user:${payload.userId}`).emit('incidentCreated', payload);
+  }
+}
+
+/**
+ * Broadcasts incident resolution strictly to verified police dispatchers, the incident room, and the victim's own user room.
+ * Never broadcasts globally via io.emit.
+ */
+export function announceIncidentResolved(io, incidentId, userId = null) {
+  if (!io || !incidentId || typeof io.to !== 'function') return;
+  const eventPayload = { incidentId };
+  io.to('dispatchers').emit('incidentResolved', eventPayload);
+  io.to(incidentId).emit('incidentResolved', eventPayload);
+  if (userId) {
+    io.to(`user:${userId}`).emit('incidentResolved', eventPayload);
+  }
+}
 
 export function setupLiveTracking(io) {
   console.log('[SOCKET.IO] Live Tracking system initialized with full acknowledgements.');
@@ -24,7 +57,7 @@ export function setupLiveTracking(io) {
     }
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
+      const decoded = jwt.verify(token, getJwtSecret());
 
       // Verify session is still active and not revoked, matching HTTP middleware
       if (decoded.sessionId) {
@@ -49,6 +82,7 @@ export function setupLiveTracking(io) {
 
   io.on('connection', (socket) => {
     console.log(`[SOCKET.IO] Client connected: Socket ID = ${socket.id}, User ID = ${socket.user.id}, Role = ${socket.user.role}`);
+    socket.join(`user:${socket.user.id}`);
 
     // ── Dispatcher Room Registration ─────────────────────────────────────────
     // Police dispatchers call this once after connecting to join the 'dispatchers'
@@ -118,145 +152,29 @@ export function setupLiveTracking(io) {
     });
 
     // ── Live GPS Stream ──────────────────────────────────────────────────────
-    // Only the incident owner may push location updates.
-    // Guards: ownership · incident must be active · valid coordinate range ·
-    //         physically plausible movement speed · riskScore never from client.
+    // Delegates to shared validateAndRecordLocationUpdate helper (single source of truth).
     socket.on('locationUpdate', async (data, callback) => {
-      const { incidentId, latitude, longitude } = data;
-      // riskScore is intentionally ignored from the client — never trust self-reported risk
-
-      if (!incidentId || latitude === undefined || longitude === undefined) {
-        if (callback) callback({ success: false, message: 'Missing location details' });
-        return;
-      }
-
-      const lat = parseFloat(latitude);
-      const lng = parseFloat(longitude);
-
-      // ── 1. Validate coordinate ranges ─────────────────────────────────────
-      if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        console.warn(`[SOCKET.IO] Rejected locationUpdate: invalid coordinates (${lat}, ${lng}) from socket ${socket.id}`);
-        if (callback) callback({ success: false, message: 'Invalid coordinates' });
-        return;
-      }
-
+      const { incidentId, latitude, longitude, accuracy } = data || {};
       try {
-        const incident = await Incident.findById(incidentId);
-
-        // ── 2. Ownership check ──────────────────────────────────────────────
-        // Strictly verify that the authenticated user from the token owns this incident.
-        // Any user/reporter ID in the message payload is completely ignored.
-        if (!socket.user?.id || !incident || String(incident.userId) !== String(socket.user.id)) {
-          console.warn(`[SOCKET.IO] Unauthorized locationUpdate attempt for incident ${incidentId} by user ${socket.user?.id}`);
-          if (callback) callback({ success: false, message: 'Unauthorized' });
-          return;
-        }
-
-        // ── 3. Reject updates on resolved incidents ─────────────────────────
-        // Accepting positions after resolution would silently corrupt the
-        // evidence trail that police may need to produce in court.
-        if (incident.status === 'resolved') {
-          console.warn(`[SOCKET.IO] Rejected locationUpdate: incident ${incidentId} is already resolved`);
-          if (callback) callback({ success: false, message: 'Incident is already resolved' });
-          return;
-        }
-
-        // ── 4. Plausibility check — reject physically impossible jumps ───────
-        // Max speed: 250 km/h (covers emergency vehicles, highway speeds, and GPS drift).
-        // Uses the Haversine formula against the latest fix in location history
-        // (or initial incident coordinates if no history exists yet).
-        const MAX_SPEED_KMH = 250;
-        let prevLat = parseFloat(incident.latitude);
-        let prevLng = parseFloat(incident.longitude);
-        let lastUpdated = incident.createdAt ? new Date(incident.createdAt) : null;
-
-        const history = await Incident.getLocationHistory(incidentId);
-        if (history && history.length > 0) {
-          const lastFix = history[history.length - 1];
-          if (lastFix.latitude !== undefined && lastFix.longitude !== undefined) {
-            prevLat = parseFloat(lastFix.latitude);
-            prevLng = parseFloat(lastFix.longitude);
-          }
-          if (lastFix.timestamp) {
-            lastUpdated = new Date(lastFix.timestamp);
-          }
-        }
-
-        if (
-          lastUpdated &&
-          !isNaN(prevLat) &&
-          !isNaN(prevLng) &&
-          !(prevLat === 0 && prevLng === 0) &&
-          !(lat === 0 && lng === 0)
-        ) {
-          const R = 6371; // Earth radius km
-          const dLat = ((lat - prevLat) * Math.PI) / 180;
-          const dLng = ((lng - prevLng) * Math.PI) / 180;
-          const a =
-            Math.sin(dLat / 2) ** 2 +
-            Math.cos((prevLat * Math.PI) / 180) *
-            Math.cos((lat * Math.PI) / 180) *
-            Math.sin(dLng / 2) ** 2;
-          const distanceKm = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-          // Allow movements under 50m as normal GPS jitter/drift regardless of elapsed time
-          if (distanceKm >= 0.05) {
-            const elapsedMs = Date.now() - lastUpdated.getTime();
-            const elapsedHours = elapsedMs > 0 ? elapsedMs / 3_600_000 : 0;
-            const impliedSpeedKmh = elapsedHours > 0 ? distanceKm / elapsedHours : Infinity;
-
-            if (impliedSpeedKmh > MAX_SPEED_KMH) {
-              console.warn(
-                `[SOCKET.IO] Rejected locationUpdate: impossible movement for incident ${incidentId} ` +
-                `— ${distanceKm.toFixed(1)} km in ${(elapsedHours * 60).toFixed(1)} min (${impliedSpeedKmh.toFixed(0)} km/h)`
-              );
-              if (callback) callback({ success: false, message: 'Position rejected: movement speed is not physically plausible' });
-              return;
-            }
-          }
-        }
-
-        console.log(`[SOCKET.IO] Location update accepted for incident ${incidentId} → Lat: ${lat}, Lng: ${lng}`);
-
-        const hadNoLocation = incident.latitude === null || incident.latitude === undefined ||
-          (parseFloat(incident.latitude) === 0 && parseFloat(incident.longitude) === 0);
-        const isRealFix = !isNaN(lat) && !isNaN(lng) && !(lat === 0 && lng === 0);
-
-        // Persist — Incident.update automatically appends to location_history and updates coords
-        const updated = await Incident.update(incidentId, { latitude: lat, longitude: lng });
-
-        if (hadNoLocation && isRealFix) {
-          try {
-            const user = await User.findById(incident.userId);
-            const contacts = user?.emergencyContacts || [];
-            await TwilioService.sendLocationFollowUp(contacts, user, updated, { latitude: lat, longitude: lng });
-          } catch (followUpErr) {
-            console.error('[SOCKET.IO] Failed to send location follow-up SMS:', followUpErr.message);
-          }
-        }
-
-        const timestamp = new Date().toISOString();
-
-        // Broadcast to the incident's private room (owner + joined dispatchers)
-        io.to(incidentId).emit('locationUpdate', {
+        const result = await validateAndRecordLocationUpdate({
           incidentId,
-          latitude: lat,
-          longitude: lng,
-          riskScore: incident.riskScore,
-          timestamp
+          userId: socket.user?.id,
+          latitude,
+          longitude,
+          accuracy,
+          io,
+          twilioService: TwilioService,
         });
 
-        // Forward to the dispatchers room for the live map feed
-        io.to('dispatchers').emit('globalLocationUpdate', {
-          incidentId,
-          latitude: lat,
-          longitude: lng,
-          riskScore: incident.riskScore
-        });
+        if (!result.ok) {
+          console.warn(`[SOCKET.IO] Rejected locationUpdate for incident ${incidentId}: ${result.message}`);
+          if (callback) callback({ success: false, message: result.message });
+          return;
+        }
 
         if (callback) callback({ success: true, message: 'Coordinates logged and broadcasted successfully.' });
       } catch (err) {
-        console.error(`[SOCKET.IO] Error processing GPS socket update:`, err.message);
+        console.error('[SOCKET.IO] Error processing GPS socket update:', err.message);
         if (callback) callback({ success: false, message: 'Failed to record location updates.', error: err.message });
       }
     });

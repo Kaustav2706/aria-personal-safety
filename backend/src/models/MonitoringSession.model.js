@@ -1,4 +1,5 @@
 import { pool, dbMode, memoryStore, saveMemoryStore } from '../config/db.js';
+import crypto from 'crypto';
 
 export class MonitoringSession {
   /**
@@ -7,7 +8,7 @@ export class MonitoringSession {
    * @returns {Promise<Object>} The created session object
    */
   static async create(userId) {
-    const sessionId = `mon_${Math.random().toString(36).substr(2, 9)}`;
+    const sessionId = `mon_${crypto.randomUUID()}`;
     const now = new Date().toISOString();
 
     if (dbMode === 'memory') {

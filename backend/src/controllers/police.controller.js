@@ -7,6 +7,7 @@
 
 import { Incident } from '../models/Incident.model.js';
 import { User } from '../models/User.model.js';
+import { announceIncidentResolved } from '../sockets/liveTracking.js';
 import { AuditLog } from '../models/AuditLog.model.js';
 import { ReportService } from '../services/reportService.js';
 import { StorageService } from '../services/storageService.js';
@@ -30,6 +31,7 @@ export const getPoliceIncidents = asyncHandler(async (req, res) => {
     }
     return {
       ...inc,
+      hasAudio: Boolean(inc.audioUrl),
       audioUrl: signedAudioUrl,
       userName: user ? user.name : 'Unknown User',
       userPhone: user ? user.phone : 'N/A'
@@ -92,11 +94,55 @@ export const getPoliceIncidentById = asyncHandler(async (req, res) => {
     success: true,
     incident: {
       ...incident,
+      hasAudio: Boolean(incident.audioUrl),
       audioUrl: signedAudioUrl
     },
     user: user ? { name: user.name, phone: user.phone, email: user.email, emergencyContacts: user.emergencyContacts } : null,
     locationHistory: history || [],
     auditLogs: auditLogs || []
+  });
+});
+
+/**
+ * GET /api/police/incidents/:id/evidence-url
+ * Generates a fresh short-lived (15-minute) signed playback URL on demand
+ * when the dispatcher presses play, preventing stale-link failures.
+ */
+export const getPoliceIncidentEvidenceUrl = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const incident = await Incident.findById(id);
+
+  if (!incident || ['pending_dispatch', 'dispatching', 'cancelled'].includes(incident.status)) {
+    return res.status(404).json({
+      success: false,
+      message: 'Incident record not found',
+      error: 'Not Found'
+    });
+  }
+
+  if (!incident.audioUrl) {
+    return res.status(404).json({
+      success: false,
+      message: 'No audio evidence recorded for this incident.',
+      error: 'Not Found'
+    });
+  }
+
+  const ttlSeconds = 900;
+  const signedAudioUrl = await StorageService.getSignedUrl(incident.audioUrl, ttlSeconds);
+  if (!signedAudioUrl) {
+    return res.status(503).json({
+      success: false,
+      message: 'Audio evidence storage is currently unavailable.',
+      error: 'Service Unavailable'
+    });
+  }
+
+  res.set('Cache-Control', 'no-store');
+  return res.status(200).json({
+    success: true,
+    audioUrl: signedAudioUrl,
+    expiresInSeconds: ttlSeconds
   });
 });
 
@@ -145,10 +191,10 @@ export const resolvePoliceIncident = asyncHandler(async (req, res) => {
     ipAddress: req.ip || req.socket?.remoteAddress || null
   });
 
-  // Broadcast socket resolution update
+  // Broadcast socket resolution update to dispatchers, incident room, and victim owner only
   const io = req.app.get('io');
   if (io) {
-    io.emit('incidentResolved', { incidentId: id });
+    announceIncidentResolved(io, id, incident.userId);
   }
 
   return res.status(200).json({
@@ -208,12 +254,14 @@ export const generatePoliceReport = asyncHandler(async (req, res) => {
   }
 
   // ── Audit Entry: Officer generated incident PDF dossier ────────────────────
+  // Strip any signed query tokens before persisting reportUrl in audit logs
+  const safeAuditReportUrl = typeof pdfUrl === 'string' ? pdfUrl.split('?')[0] : pdfUrl;
   await AuditLog.record({
     userId: req.userId,
     action: 'report_generated',
     incidentId: incidentId,
     details: {
-      reportUrl: pdfUrl
+      reportUrl: safeAuditReportUrl
     },
     ipAddress: req.ip || req.socket?.remoteAddress || null
   });
@@ -273,7 +321,7 @@ export const deletePoliceIncident = asyncHandler(async (req, res) => {
 
   return res.status(200).json({
     success: true,
-    message: 'Incident record permanently deleted.',
+    message: 'Incident marked for deletion and scheduled for permanent purge.',
     deleted
   });
 });

@@ -28,6 +28,8 @@ import { setupLiveTracking } from './sockets/liveTracking.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { AIService } from './services/aiService.js';
 import { startPendingIncidentDispatcher } from './services/pendingIncidentDispatcher.js';
+import { startDeletedIncidentPurger } from './services/deletedIncidentPurger.js';
+import { StorageService } from './services/storageService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,11 +89,11 @@ app.use(cors(corsOptions));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Request logging middleware
+// Request logging middleware (strip query parameters so signed tokens never enter server logs)
 app.use((req, res, next) => {
-  console.log(`[REQUEST] ${req.method} ${req.url}`);
+  console.log(`[REQUEST] ${req.method} ${req.path}`);
   res.on('finish', () => {
-    console.log(`[RESPONSE] ${req.method} ${req.url} -> ${res.statusCode}`);
+    console.log(`[RESPONSE] ${req.method} ${req.path} -> ${res.statusCode}`);
   });
   next();
 });
@@ -153,6 +155,12 @@ app.use(errorHandler);
 async function boot() {
   await initializeDatabase();
   startPendingIncidentDispatcher(io);
+  startDeletedIncidentPurger();
+  if (StorageService.isS3Configured()) {
+    StorageService.ensureBucketLifecycleRule().catch(() => {});
+  } else if (process.env.NODE_ENV === 'development') {
+    StorageService.purgeExpiredLocalEvidence();
+  }
   
   server.listen(PORT, () => {
     const activeUrl = process.env.BACKEND_URL || `http://localhost:${PORT}`;

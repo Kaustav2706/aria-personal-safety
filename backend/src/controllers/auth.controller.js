@@ -4,8 +4,15 @@ import jwt from 'jsonwebtoken';
 import { User } from '../models/User.model.js';
 import { AuthSession, hashRefreshToken } from '../models/AuthSession.model.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
+import { normalizePhoneNumber, INVALID_PHONE_MESSAGE } from '../utils/phoneUtils.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'aria_secure_jwt_secret_key_change_me';
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is required');
+  }
+  return secret;
+}
 const MIN_PASSWORD_LENGTH = 8;
 const ACCESS_TOKEN_EXPIRY = '1h';
 const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -22,7 +29,7 @@ async function createAuthTokens(userId, role = 'user') {
     refreshTokenHash: hashRefreshToken(refreshToken),
     expiresAt
   });
-  const token = jwt.sign({ userId, sessionId: session.id, role }, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRY });
+  const token = jwt.sign({ userId, sessionId: session.id, role }, getJwtSecret(), { expiresIn: ACCESS_TOKEN_EXPIRY });
   return { token, refreshToken };
 }
 
@@ -45,17 +52,38 @@ export const register = asyncHandler(async (req, res) => {
     });
   }
 
-  // Authorize police dispatcher role registration
-  if (role === 'police' && process.env.NODE_ENV === 'production') {
-    const policeSecret = process.env.POLICE_REGISTRATION_SECRET;
-    const inviteCode = req.body?.inviteCode || req.headers?.['x-police-invite-code'];
-    const isGovEmail = typeof email === 'string' && (email.toLowerCase().endsWith('.gov') || email.toLowerCase().endsWith('.gov.in') || email.toLowerCase().endsWith('.police.gov'));
-    if (!((policeSecret && inviteCode === policeSecret) || isGovEmail)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Police dispatcher registration requires an authorized government email (.gov / .gov.in) or valid dispatcher invitation code.',
-        error: 'Forbidden'
-      });
+  // Public registration always provisions ordinary 'user' accounts.
+  // Dispatcher ('police') accounts must be provisioned via seedPoliceAccount or an admin workflow.
+  if (role && role !== 'user') {
+    return res.status(403).json({
+      success: false,
+      message: 'Police dispatcher self-registration is disabled. Contact an administrator to provision a dispatcher account.',
+      error: 'Forbidden'
+    });
+  }
+
+  const normalizedUserPhone = normalizePhoneNumber(String(phone));
+  if (!normalizedUserPhone) {
+    return res.status(400).json({
+      success: false,
+      message: INVALID_PHONE_MESSAGE,
+      error: 'Invalid Phone Number'
+    });
+  }
+
+  const validatedContacts = [];
+  if (Array.isArray(emergencyContacts)) {
+    for (const c of emergencyContacts) {
+      const contactName = typeof c?.name === 'string' ? c.name.trim() : '';
+      const normContactPhone = normalizePhoneNumber(c?.phone);
+      if (!contactName || !normContactPhone) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid emergency contact${contactName ? ` "${contactName}"` : ''}: ${INVALID_PHONE_MESSAGE}`,
+          error: 'Invalid Phone Number'
+        });
+      }
+      validatedContacts.push({ name: contactName, phone: normContactPhone });
     }
   }
 
@@ -76,10 +104,10 @@ export const register = asyncHandler(async (req, res) => {
   const newUser = await User.create({
     name,
     email,
-    phone,
+    phone: normalizedUserPhone,
     passwordHash,
-    role: role === 'police' ? 'police' : 'user',
-    emergencyContacts: emergencyContacts || []
+    role: 'user',
+    emergencyContacts: validatedContacts
   });
 
   const { token, refreshToken } = await createAuthTokens(newUser.id, newUser.role || 'user');
@@ -157,6 +185,16 @@ export const refresh = asyncHandler(async (req, res) => {
     });
   }
 
+  const user = await User.findById(session.userId);
+  if (!user) {
+    await AuthSession.revoke(session.id);
+    return res.status(401).json({
+      success: false,
+      message: 'User account no longer active',
+      error: 'Unauthorized'
+    });
+  }
+
   const replacementRefreshToken = createRefreshToken();
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_MS).toISOString();
   const rotatedSession = await AuthSession.rotate(
@@ -173,8 +211,8 @@ export const refresh = asyncHandler(async (req, res) => {
   }
 
   const token = jwt.sign(
-    { userId: session.userId, sessionId: session.id, role: session.role || 'user' },
-    JWT_SECRET,
+    { userId: session.userId, sessionId: session.id, role: user.role || 'user' },
+    getJwtSecret(),
     { expiresIn: ACCESS_TOKEN_EXPIRY }
   );
   return res.status(200).json({ success: true, token, refreshToken: replacementRefreshToken });

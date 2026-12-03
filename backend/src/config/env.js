@@ -57,6 +57,21 @@ export function validateEnvironment() {
       console.error('   Server refusing to start.\n');
       process.exit(1);
     }
+
+    if (!process.env.EVIDENCE_KEY || !process.env.EVIDENCE_KEY.trim()) {
+      console.warn('\n⚠️ [SECURITY WARNING] EVIDENCE_KEY is not set in production.');
+      console.warn('   Evidence encryption MUST use a dedicated EVIDENCE_KEY separate from JWT_SECRET.');
+    }
+
+    const hasObjectStorage = Boolean(
+      (process.env.R2_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID) &&
+      (process.env.R2_SECRET_ACCESS_KEY || process.env.S3_SECRET_ACCESS_KEY || process.env.AWS_SECRET_ACCESS_KEY) &&
+      (process.env.R2_BUCKET_NAME || process.env.R2_BUCKET || process.env.S3_BUCKET_NAME || process.env.AWS_S3_BUCKET)
+    );
+    if (!hasObjectStorage) {
+      console.error('\n⚠️ [STORAGE WARNING] Object storage (Cloudflare R2 or AWS S3) is not configured in production.');
+      console.error('   Ephemeral local disk fallback is disabled in production; audio evidence will not persist across restarts until R2/S3 credentials are set.');
+    }
   }
 }
 

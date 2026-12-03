@@ -1,44 +1,24 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Shield, Lock, Mail, AlertCircle, Eye, EyeOff, User, Phone, CheckCircle } from 'lucide-react';
-import { loginDispatcher, registerDispatcher } from '../api.js';
+import { Shield, Lock, Mail, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { loginDispatcher } from '../api.js';
 
 export default function Login() {
   const navigate = useNavigate();
-  const [mode, setMode]         = useState('login'); // 'login' | 'register'
-  const [name, setName]         = useState('');
-  const [phone, setPhone]       = useState('');
   const [email, setEmail]       = useState('');
   const [password, setPassword] = useState('');
   const [showPw, setShowPw]     = useState(false);
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState('');
-  const [success, setSuccess]   = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    setSuccess('');
     setLoading(true);
 
     try {
-      if (mode === 'register') {
-        if (!name.trim()) throw new Error('Dispatcher full name is required.');
-        if (!phone.trim()) throw new Error('Contact phone number is required.');
-        if (password.length < 8) throw new Error('Password must be at least 8 characters.');
-
-        await registerDispatcher({
-          name: name.trim(),
-          email: email.trim(),
-          phone: phone.trim(),
-          password
-        });
-        setSuccess('Dispatcher account created successfully! Signing in…');
-        setTimeout(() => navigate('/', { replace: true }), 400);
-      } else {
-        await loginDispatcher(email.trim(), password);
-        navigate('/', { replace: true });
-      }
+      await loginDispatcher(email.trim(), password);
+      navigate('/', { replace: true });
     } catch (err) {
       const msg =
         err.message === 'This account does not have police dispatcher access.'
@@ -92,74 +72,19 @@ export default function Login() {
           </p>
         </div>
 
-        {/* Tab Switcher */}
+        {/* Provisioned Access Notice */}
         <div style={{
-          display: 'flex',
-          background: 'rgba(255,255,255,0.04)',
-          borderRadius: '12px',
-          padding: '4px',
-          marginBottom: '22px',
-          border: '1px solid rgba(255,255,255,0.06)'
+          background: 'rgba(59,130,246,0.08)',
+          border: '1px solid rgba(59,130,246,0.2)',
+          borderRadius: '10px',
+          padding: '10px 14px',
+          marginBottom: '20px',
+          fontSize: '0.78rem',
+          color: '#93c5fd',
+          textAlign: 'center'
         }}>
-          <button
-            type="button"
-            onClick={() => { setMode('login'); setError(''); setSuccess(''); }}
-            style={{
-              flex: 1,
-              padding: '9px 12px',
-              borderRadius: '9px',
-              border: 'none',
-              background: mode === 'login' ? 'rgba(59,130,246,0.22)' : 'transparent',
-              color: mode === 'login' ? '#60a5fa' : 'var(--text-muted)',
-              fontWeight: 700,
-              fontSize: '0.82rem',
-              cursor: 'pointer',
-              transition: 'all 0.2s',
-              boxShadow: mode === 'login' ? '0 0 12px rgba(59,130,246,0.15)' : 'none'
-            }}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => { setMode('register'); setError(''); setSuccess(''); }}
-            style={{
-              flex: 1,
-              padding: '9px 12px',
-              borderRadius: '9px',
-              border: 'none',
-              background: mode === 'register' ? 'rgba(59,130,246,0.22)' : 'transparent',
-              color: mode === 'register' ? '#60a5fa' : 'var(--text-muted)',
-              fontWeight: 700,
-              fontSize: '0.82rem',
-              cursor: 'pointer',
-              transition: 'all 0.2s',
-              boxShadow: mode === 'register' ? '0 0 12px rgba(59,130,246,0.15)' : 'none'
-            }}
-          >
-            Create Account
-          </button>
+          Authorized Dispatcher Sign-In Only (Accounts are administrator-provisioned)
         </div>
-
-        {/* Success Banner */}
-        {success && (
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-            background: 'rgba(34,197,94,0.12)',
-            border: '1px solid rgba(34,197,94,0.35)',
-            borderRadius: '10px',
-            padding: '12px 14px',
-            marginBottom: '18px',
-            fontSize: '0.82rem',
-            color: '#4ade80',
-            fontWeight: 500,
-          }}>
-            <CheckCircle size={15} style={{ flexShrink: 0 }} />
-            {success}
-          </div>
-        )}
 
         {/* Error Banner */}
         {error && (
@@ -177,81 +102,12 @@ export default function Login() {
             fontWeight: 500,
           }}>
             <AlertCircle size={15} style={{ flexShrink: 0 }} />
-            <div>
-              {error}
-              {error === 'This account does not have police dispatcher access.' && (
-                <div style={{ marginTop: '4px', fontSize: '0.76rem', color: '#fca5a5' }}>
-                  Tip: Switch to <b>Create Account</b> above to register your official dispatcher credentials.
-                </div>
-              )}
-            </div>
+            <div>{error}</div>
           </div>
         )}
 
         {/* Form */}
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          {/* Registration Extra Fields */}
-          {mode === 'register' && (
-            <>
-              {/* Full Name */}
-              <div>
-                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: '6px' }}>
-                  Officer / Dispatcher Name
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <User size={15} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                  <input
-                    id="dispatcher-name"
-                    type="text"
-                    required
-                    value={name}
-                    onChange={e => setName(e.target.value)}
-                    placeholder="Officer J. Vance"
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '11px 14px 11px 40px',
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                      borderRadius: '10px',
-                      color: '#fff',
-                      fontSize: '0.88rem',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Phone */}
-              <div>
-                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: '6px' }}>
-                  Department Phone
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <Phone size={15} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-                  <input
-                    id="dispatcher-phone"
-                    type="tel"
-                    required
-                    value={phone}
-                    onChange={e => setPhone(e.target.value)}
-                    placeholder="+91 98765 43210"
-                    style={{
-                      width: '100%',
-                      boxSizing: 'border-box',
-                      padding: '11px 14px 11px 40px',
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                      borderRadius: '10px',
-                      color: '#fff',
-                      fontSize: '0.88rem',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-              </div>
-            </>
-          )}
 
           {/* Email */}
           <div>
@@ -289,14 +145,14 @@ export default function Login() {
           {/* Password */}
           <div>
             <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-secondary)', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: '6px' }}>
-              Password {mode === 'register' && <span style={{ opacity: 0.6 }}>(min 8 characters)</span>}
+              Password
             </label>
             <div style={{ position: 'relative' }}>
               <Lock size={15} style={{ position: 'absolute', left: '14px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
               <input
                 id="dispatcher-password"
                 type={showPw ? 'text' : 'password'}
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={e => setPassword(e.target.value)}
@@ -352,7 +208,7 @@ export default function Login() {
             onMouseEnter={e => { if (!loading) e.target.style.opacity = '0.88'; }}
             onMouseLeave={e => { e.target.style.opacity = '1'; }}
           >
-            {loading ? 'Authenticating…' : (mode === 'register' ? 'Register & Enter Dispatch' : 'Sign In to Dispatch')}
+            {loading ? 'Authenticating…' : 'Sign In to Dispatch'}
           </button>
         </form>
 

@@ -22,11 +22,17 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const EMAIL    = process.env.DISPATCHER_EMAIL    || 'dispatch@police.local';
-const PASSWORD = process.env.DISPATCHER_PASSWORD || 'ChangeMe123!';
+const EMAIL    = process.env.DISPATCHER_EMAIL    || 'dispatch@police.gov.in';
+const PASSWORD = process.env.DISPATCHER_PASSWORD;
 const NAME     = process.env.DISPATCHER_NAME     || 'Dispatch Command';
+const PHONE    = process.env.DISPATCHER_PHONE    || '+919999999999';
 
 async function seed() {
+  if (!PASSWORD || PASSWORD.length < 8) {
+    console.error('❌ DISPATCHER_PASSWORD environment variable (min 8 characters) is required. Refusing to seed with a default password.');
+    process.exit(1);
+  }
+
   await initializeDatabase();
 
   const existing = await User.findByEmail(EMAIL);
@@ -43,7 +49,7 @@ async function seed() {
   const dispatcher = await User.create({
     name: NAME,
     email: EMAIL,
-    phone: '000-000-0000',
+    phone: PHONE,
     passwordHash,
     role: 'police',
   });
@@ -52,7 +58,7 @@ async function seed() {
   console.log('   Email   :', dispatcher.email);
   console.log('   Role    :', dispatcher.role);
   console.log('   ID      :', dispatcher.id);
-  console.log('\n⚠️  Change the default password immediately after first login.\n');
+  console.log('\n⚠️  Store the configured DISPATCHER_PASSWORD securely and rotate periodically.\n');
 
   if (dbMode === 'postgres') {
     await pool.end();
