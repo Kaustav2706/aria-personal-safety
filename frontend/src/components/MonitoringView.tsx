@@ -79,8 +79,19 @@ export default function MonitoringView({
     const evidenceChunksRef = useRef<{blob: Blob; isFirst: boolean; timestamp: number}[]>([]);
     const webmHeaderRef = useRef<Blob | null>(null);
     const transcriptRef = useRef<string>("");
-    const speechRecognitionRef = useRef<any>(null);
     const manualSosTriggeredRef = useRef<boolean>(false);
+
+    // Format current device wall-clock time with its local timezone offset (e.g. +05:30)
+    // so backend/AI night-time risk scoring evaluates the user's actual local hour rather than UTC.
+    const getLocalIsoTimestamp = () => {
+        const now = new Date();
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const offsetMin = -now.getTimezoneOffset();
+        const sign = offsetMin >= 0 ? "+" : "-";
+        const absOffset = Math.abs(offsetMin);
+        const tz = `${sign}${pad(Math.floor(absOffset / 60))}:${pad(absOffset % 60)}`;
+        return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}${tz}`;
+    };
 
     // Extracts the EBML container and tracks header from the initial WebM slice
     // (the bytes before the first Cluster element tag [0x1F, 0x43, 0xB6, 0x75])
@@ -112,13 +123,6 @@ export default function MonitoringView({
         if (manualSosTriggeredRef.current) return;
         manualSosTriggeredRef.current = true;
         console.log("[MONITORING] User manually requested SOS — packaging available voice evidence...");
-
-        // Stop live browser speech recognition if running
-        if (speechRecognitionRef.current) {
-            try {
-                speechRecognitionRef.current.stop();
-            } catch {}
-        }
 
         // Explicitly request latest data slice and wait for mediaRecorder to stop cleanly
         if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
@@ -389,40 +393,8 @@ export default function MonitoringView({
 
             // Request a slice every 1000ms. The recorder runs continuously and is
             // NEVER stopped/restarted between chunks, avoiding dropped microphone frames.
+            // Transcription runs exclusively on ARIA's own backend/Whisper service (no external browser Web Speech API).
             mediaRecorder.start(1000);
-
-            // Start Web Speech API in parallel for instant client-side transcription
-            try {
-                const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-                if (SpeechRec) {
-                    const rec = new SpeechRec();
-                    rec.continuous = true;
-                    rec.interimResults = true;
-                    // Match the user's preferred language; fall back to the browser default
-                    // so the live transcript reflects what they actually speak.
-                    if (language) {
-                        rec.lang = language;
-                    }
-                    rec.onresult = (event: any) => {
-                        let combined = "";
-                        for (let i = 0; i < event.results.length; ++i) {
-                            combined += event.results[i][0].transcript + " ";
-                        }
-                        const clean = combined.trim();
-                        if (clean) {
-                            transcriptRef.current = clean;
-                            setTranscript(clean);
-                        }
-                    };
-                    rec.onerror = (e: any) => {
-                        console.warn("[MONITORING] Web Speech API notice:", e.error);
-                    };
-                    rec.start();
-                    speechRecognitionRef.current = rec;
-                }
-            } catch (speechErr) {
-                console.warn("[MONITORING] Web Speech API not supported:", speechErr);
-            }
 
             // 4. Overlapping window uploader:
             // Sequential scheduling: never sends the next chunk until the previous one has come back or timed out.
@@ -548,6 +520,7 @@ export default function MonitoringView({
             formData.append("location_unavailable", String(locationUnavailable));
             formData.append("isIsolated", "false");
             formData.append("motion_anomaly", "false");
+            formData.append("timestamp", getLocalIsoTimestamp());
             formData.append("sessionId", sid);
             // Pass the user's preferred language so the AI engine can hint Whisper.
             // Omit it entirely when unset — the backend then reads the profile and
@@ -577,13 +550,6 @@ export default function MonitoringView({
                     if (animationFrameRef.current) {
                         cancelAnimationFrame(animationFrameRef.current);
                         animationFrameRef.current = null;
-                    }
-
-                    if (speechRecognitionRef.current) {
-                        try {
-                            speechRecognitionRef.current.stop();
-                        } catch {}
-                        speechRecognitionRef.current = null;
                     }
 
                     // Synchronously release audio/mic tracks immediately
@@ -690,13 +656,6 @@ export default function MonitoringView({
             chunkTimerRef.current = null;
         }
         if (durationIntervalRef.current) clearInterval(durationIntervalRef.current);
-
-        if (speechRecognitionRef.current) {
-            try {
-                speechRecognitionRef.current.stop();
-            } catch {}
-            speechRecognitionRef.current = null;
-        }
 
         // Stop MediaRecorder
         if (mediaRecorderRef.current?.state === "recording") {

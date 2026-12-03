@@ -123,6 +123,8 @@ export const AudioDetection = {
             location_unavailable: String(locationUnavailable),
             isIsolated: 'false',
             motion_anomaly: String(options.motionAnomaly || false),
+            timestamp: new Date().toISOString(),
+            clientHour: String(new Date().getHours()),
             ...(options.sessionId ? { sessionId: options.sessionId } : {}),
           },
           headers: {

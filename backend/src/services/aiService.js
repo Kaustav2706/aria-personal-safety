@@ -9,43 +9,113 @@ const getAIEngineUrl = () => {
 
 const AI_ENGINE_URL = getAIEngineUrl();
 const DEFAULT_AI_TIMEOUT_MS = 30000;
+const DEFAULT_CONCURRENCY_LIMIT = parseInt(process.env.AI_CONCURRENCY_LIMIT, 10) || 3;
+const DEFAULT_MAX_QUEUE_SIZE = parseInt(process.env.AI_QUEUE_MAX_SIZE, 10) || 10;
 
-// ── Burst-absorbing Request Queue ───────────────────────────────────────────
-class AIRequestQueue {
-    constructor(concurrency = 3) {
-        this.concurrency = concurrency;
+// ── Bounded, Latest-Per-User Request Queue ──────────────────────────────────
+export class AIRequestQueue {
+    constructor(concurrency = DEFAULT_CONCURRENCY_LIMIT, maxQueueSize = DEFAULT_MAX_QUEUE_SIZE) {
+        this.concurrency = Math.max(1, Number(concurrency) || 3);
+        this.maxQueueSize = Math.max(1, Number(maxQueueSize) || 10);
         this.running = 0;
         this.queue = [];
+        this.droppedCount = 0;
     }
 
-    enqueue(task) {
+    getStats() {
+        return {
+            concurrency: this.concurrency,
+            maxQueueSize: this.maxQueueSize,
+            running: this.running,
+            queued: this.queue.length,
+            droppedCount: this.droppedCount,
+        };
+    }
+
+    enqueue(task, options = {}) {
+        const userKey = options.userKey !== undefined && options.userKey !== null && options.userKey !== ""
+            ? String(options.userKey)
+            : null;
+        const priority = options.priority === "high" ? "high" : "normal";
+
         return new Promise((resolve, reject) => {
-            this.queue.push({task, resolve, reject});
+            // 1. Keep only the newest pending clip per user: drop older pending clips for the same userKey
+            if (userKey) {
+                for (let i = this.queue.length - 1; i >= 0; i--) {
+                    const existing = this.queue[i];
+                    if (existing.userKey !== userKey) continue;
+
+                    // Do not let a routine monitoring clip supersede a high-priority explicit SOS
+                    if (existing.priority === "high" && priority !== "high") {
+                        this.droppedCount++;
+                        resolve({ __dropped: true, reason: "superseded_by_high_priority" });
+                        return;
+                    }
+
+                    this.queue.splice(i, 1);
+                    this.droppedCount++;
+                    existing.resolve({ __dropped: true, reason: "superseded_by_newer_clip" });
+                }
+            }
+
+            // 2. Enforce strict queue size cap so stale silence never builds up an unbounded backlog
+            while (this.queue.length >= this.maxQueueSize) {
+                const evictIdx = this.queue.findIndex((item) => item.priority !== "high");
+                if (evictIdx !== -1) {
+                    const [evicted] = this.queue.splice(evictIdx, 1);
+                    this.droppedCount++;
+                    evicted.resolve({ __dropped: true, reason: "queue_capacity_evicted" });
+                } else if (priority !== "high") {
+                    this.droppedCount++;
+                    resolve({ __dropped: true, reason: "queue_full" });
+                    return;
+                } else {
+                    const evicted = this.queue.shift();
+                    this.droppedCount++;
+                    evicted.resolve({ __dropped: true, reason: "queue_capacity_evicted" });
+                }
+            }
+
+            const entry = { task, resolve, reject, userKey, priority };
+
+            if (priority === "high") {
+                let insertAt = 0;
+                while (insertAt < this.queue.length && this.queue[insertAt].priority === "high") {
+                    insertAt++;
+                }
+                this.queue.splice(insertAt, 0, entry);
+            } else {
+                this.queue.push(entry);
+            }
+
             this.processNext();
         });
     }
 
     processNext() {
-        if (this.running >= this.concurrency || this.queue.length === 0) {
-            return;
+        while (this.running < this.concurrency && this.queue.length > 0) {
+            const { task, resolve, reject } = this.queue.shift();
+            this.running++;
+
+            Promise.resolve()
+                .then(() => task())
+                .then(resolve)
+                .catch(reject)
+                .finally(() => {
+                    this.running--;
+                    this.processNext();
+                });
         }
-
-        const {task, resolve, reject} = this.queue.shift();
-        this.running++;
-
-        task()
-        .then(resolve)
-        .catch(reject)
-        .finally(() => {
-            this.running--;
-            this.processNext();
-        });
     }
 }
 
-const aiRequestQueue = new AIRequestQueue(parseInt(process.env.AI_CONCURRENCY_LIMIT, 10) || 3);
+const aiRequestQueue = new AIRequestQueue(DEFAULT_CONCURRENCY_LIMIT, DEFAULT_MAX_QUEUE_SIZE);
 
 export class AIService {
+    static getQueueStats() {
+        return aiRequestQueue.getStats();
+    }
+
     static async analyzeAudioIncident({
         fileBuffer,
         fileName,
@@ -53,8 +123,11 @@ export class AIService {
         longitude,
         isIsolated = false,
         motionAnomaly = false,
+        timestamp = null,
         language = null,
         sessionId = null,
+        userId = null,
+        priority = "normal",
         timeoutMs = DEFAULT_AI_TIMEOUT_MS,
     }) {
         console.log(`[AI SERVICE INTEGRATOR] Dispatching audio to AI Engine: ${fileName}`);
@@ -71,7 +144,7 @@ export class AIService {
             formData.append("longitude", String(longitude || 0.0));
             formData.append("is_isolated", String(isIsolated));
             formData.append("motion_anomaly", String(motionAnomaly));
-            formData.append("timestamp", new Date().toISOString());
+            formData.append("timestamp", timestamp || new Date().toISOString());
 
             if (language) {
                 formData.append("language", language);
@@ -83,15 +156,35 @@ export class AIService {
                 formData.append("session_id", sessionId);
             }
 
-            const res = await aiRequestQueue.enqueue(() =>
-                axios.post(`${AI_ENGINE_URL}/analyze`, formData, {
-                    headers: {
-                        "Content-Type": "multipart/form-data",
-                        "X-Internal-Secret": process.env.AI_ENGINE_SECRET,
-                    },
-                    timeout: timeoutMs,
-                })
+            const userKey = userId ? String(userId) : (sessionId ? String(sessionId) : null);
+
+            const res = await aiRequestQueue.enqueue(
+                () =>
+                    axios.post(`${AI_ENGINE_URL}/analyze`, formData, {
+                        headers: {
+                            "Content-Type": "multipart/form-data",
+                            "X-Internal-Secret": process.env.AI_ENGINE_SECRET,
+                        },
+                        timeout: timeoutMs,
+                    }),
+                { userKey, priority }
             );
+
+            if (res && res.__dropped) {
+                console.log(`[AI SERVICE INTEGRATOR] Dropped queued clip (${fileName}): ${res.reason}`);
+                return {
+                    available: false,
+                    audioStatus: res.reason,
+                    superseded: true,
+                    distress: false,
+                    confidence: 0,
+                    transcript: "",
+                    detectedLanguage: null,
+                    languageConfidence: null,
+                    riskScore: null,
+                    message: "Audio chunk superseded or dropped due to queue capacity.",
+                };
+            }
 
             console.log("[N6] Detected language:", res.data.detected_language ?? "Unavailable");
 

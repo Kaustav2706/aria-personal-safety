@@ -48,6 +48,20 @@ export async function dispatchTieredAlerts({ user, incident, manualConfirmed = f
   const score = parseInt(incident.riskScore, 10) || 0;
   const isManual = manualConfirmed || incident.manualConfirmed === true || incident.triggerType === 'manual';
 
+  let existingLogs = [];
+  if (Array.isArray(incident?.notificationLogs)) {
+    existingLogs = incident.notificationLogs;
+  } else if (typeof incident?.notificationLogs === 'string' && incident.notificationLogs.trim()) {
+    try {
+      const parsed = JSON.parse(incident.notificationLogs);
+      if (Array.isArray(parsed)) existingLogs = parsed;
+    } catch {}
+  }
+
+  const smsAlreadyProcessed = existingLogs.some((l) => l.channel === 'sms' && l.success);
+  const voiceAlreadyProcessed = existingLogs.some((l) => l.channel === 'voice' && l.success);
+  const policeAlreadyBroadcasted = existingLogs.some((l) => l.channel === 'police_broadcast' && l.success);
+
   const results = {
     smsDispatched: false,
     voiceCallsDispatched: false,
@@ -59,7 +73,7 @@ export async function dispatchTieredAlerts({ user, incident, manualConfirmed = f
   console.log(`   - Thresholds: SMS>=${sms}%, Voice>=${voiceCall}%, Police>=${police}%`);
 
   // ── Tier 1: Moderate Score (SMS text message to emergency contacts) ─────
-  if (score >= sms || isManual) {
+  if ((score >= sms || isManual) && !smsAlreadyProcessed) {
     const contacts = user?.emergencyContacts || [];
     console.log(`[ALERT CONFIG] Tier 1 Triggered: Score ${score}% >= ${sms}%. Processing SMS alerts for ${contacts.length} contacts.`);
     try {
@@ -92,12 +106,14 @@ export async function dispatchTieredAlerts({ user, incident, manualConfirmed = f
         timestamp: new Date().toISOString()
       });
     }
+  } else if (smsAlreadyProcessed) {
+    console.log(`[ALERT CONFIG] Tier 1 Skipped: SMS alerts already dispatched for incident ${incident.id}.`);
   } else {
     console.log(`[ALERT CONFIG] Tier 1 Skipped: Score ${score}% < ${sms}% (SMS threshold).`);
   }
 
   // ── Tier 2: High Score (Urgent voice phone calls) ────────────────────────
-  if (score >= voiceCall || (isManual && score >= 70)) {
+  if ((score >= voiceCall || (isManual && score >= 70)) && !voiceAlreadyProcessed) {
     console.log(`[ALERT CONFIG] Tier 2 Triggered: Score ${score}% >= ${voiceCall}%. Initiating voice calls.`);
     const contacts = user?.emergencyContacts || [];
     const isDev = process.env.NODE_ENV === 'development';
@@ -155,34 +171,47 @@ export async function dispatchTieredAlerts({ user, incident, manualConfirmed = f
         }
       }
     }
+  } else if (voiceAlreadyProcessed) {
+    console.log(`[ALERT CONFIG] Tier 2 Skipped: Voice calls already dispatched for incident ${incident.id}.`);
   } else {
     console.log(`[ALERT CONFIG] Tier 2 Skipped: Score ${score}% < ${voiceCall}% (Voice call threshold).`);
   }
 
   // ── Tier 3: Critical Score (Police dispatch broadcast) ───────────────────
-  if (score >= police || isManual) {
+  if ((score >= police || isManual) && !policeAlreadyBroadcasted) {
     console.log(`[ALERT CONFIG] Tier 3 Triggered: Score ${score}% >= ${police}%. Broadcasting to police dispatch.`);
     try {
       await FirebaseService.sendPoliceBroadcast(incident);
       results.policeBroadcasted = true;
+      results.notificationLogs.push({
+        channel: 'police_broadcast',
+        name: 'Police Dispatch Broadcast',
+        phone: 'FCM',
+        success: true,
+        status: 'sent',
+        timestamp: new Date().toISOString()
+      });
     } catch (err) {
       console.error('[ALERT CONFIG] Error broadcasting to police dispatch:', err.message);
     }
+  } else if (policeAlreadyBroadcasted) {
+    console.log(`[ALERT CONFIG] Tier 3 Skipped: Police dispatch already notified for incident ${incident.id}.`);
   } else {
     console.log(`[ALERT CONFIG] Tier 3 Skipped: Score ${score}% < ${police}% (Police threshold). Protecting dispatch from false alarms.`);
   }
 
-  // Persist delivery outcomes directly on the incident record so every caller gets it for free
+  // Persist merged delivery outcomes directly on the incident record so escalation never loses earlier tier logs
+  const mergedLogs = [...existingLogs, ...results.notificationLogs];
   const targetIncidentId = incident?.id || incident?.incidentId;
-  if (targetIncidentId && results.notificationLogs && results.notificationLogs.length > 0) {
+  if (targetIncidentId && results.notificationLogs.length > 0) {
     try {
-      await Incident.update(targetIncidentId, { notificationLogs: results.notificationLogs });
-      incident.notificationLogs = results.notificationLogs;
+      await Incident.update(targetIncidentId, { notificationLogs: mergedLogs });
+      incident.notificationLogs = mergedLogs;
     } catch (saveErr) {
       console.error('[ALERT CONFIG] Failed to persist notification logs:', saveErr.message);
     }
-  } else if (incident && results.notificationLogs) {
-    incident.notificationLogs = results.notificationLogs;
+  } else if (incident && results.notificationLogs.length > 0) {
+    incident.notificationLogs = mergedLogs;
   }
 
   return results;

@@ -7,6 +7,7 @@ import {StorageService} from "../services/storageService.js";
 import {asyncHandler} from "../middleware/asyncHandler.js";
 import {get as redisGet, set as redisSet, del as redisDel} from "../config/redis.js";
 import {dispatchClaimedIncident} from "../services/pendingIncidentDispatcher.js";
+import {dispatchTieredAlerts} from "../config/alertConfig.js";
 import path from "path";
 import crypto from "crypto";
 
@@ -153,8 +154,11 @@ export const analyzeChunk = asyncHandler(async (req, res) => {
         longitude: parseFloat(longitude) || 0.0,
         isIsolated: isIsolated === "true" || isIsolated === true,
         motionAnomaly: hasMotionAnomaly,
+        timestamp: typeof timestamp === "string" && timestamp.trim() ? timestamp.trim() : null,
         language: effectiveLanguage,
         sessionId: sessionId || null,
+        userId,
+        priority: "normal",
         timeoutMs: 30000,
     });
 
@@ -189,19 +193,107 @@ export const analyzeChunk = asyncHandler(async (req, res) => {
         const existingIncident = await findCooldownIncident(userId);
 
         if (existingIncident) {
+            const prevScore = parseInt(existingIncident.riskScore, 10) || 0;
+            const incomingScore = parseInt(riskScore, 10) || 0;
+            const prevTranscript = (existingIncident.audioTranscript || "").trim();
+            const newTranscriptChunk = (transcript || "").trim();
+
+            let mergedTranscript = prevTranscript;
+            if (newTranscriptChunk && !prevTranscript.includes(newTranscriptChunk)) {
+                mergedTranscript = prevTranscript ? `${prevTranscript} | ${newTranscriptChunk}` : newTranscriptChunk;
+            }
+
+            const escalatedScore = Math.max(prevScore, incomingScore);
+            let targetIncident = existingIncident;
+
+            if (incomingScore > prevScore || mergedTranscript !== prevTranscript) {
+                const updates = {
+                    riskScore: escalatedScore,
+                    audioTranscript: mergedTranscript,
+                };
+
+                if (!existingIncident.audioUrl && req.file) {
+                    try {
+                        const originalExtension = path.extname(req.file.originalname || "").toLowerCase();
+                        const extension = [".wav", ".mp3", ".m4a", ".mp4", ".ogg", ".webm"].includes(originalExtension)
+                            ? originalExtension
+                            : ".webm";
+                        const fileName = `${crypto.randomUUID()}${extension}`;
+                        const uploadedUrl = await StorageService.uploadEvidence(
+                            fileName,
+                            req.file.buffer,
+                            req.file.mimetype || "audio/webm"
+                        );
+                        if (uploadedUrl) updates.audioUrl = uploadedUrl;
+                    } catch (uploadErr) {
+                        console.warn("[MONITORING] Failed to upload escalated audio evidence:", uploadErr.message);
+                    }
+                }
+
+                targetIncident = (await Incident.update(existingIncident.id, updates)) || {
+                    ...existingIncident,
+                    ...updates,
+                };
+
+                // Keep Redis cooldown entry in sync with escalated score
+                try {
+                    const elapsedSec = Math.floor((Date.now() - new Date(targetIncident.createdAt).getTime()) / 1000);
+                    const remainingSec = Math.max(1, INCIDENT_COOLDOWN_SECONDS - elapsedSec);
+                    await redisSet(
+                        `incident:cooldown:${userId}`,
+                        JSON.stringify({
+                            id: targetIncident.id,
+                            riskScore: targetIncident.riskScore,
+                            triggerType: targetIncident.triggerType,
+                            createdAt: targetIncident.createdAt,
+                        }),
+                        "EX",
+                        remainingSec
+                    );
+                } catch (cacheErr) {
+                    console.warn("[MONITORING] Failed to refresh escalated Redis cooldown:", cacheErr.message);
+                }
+
+                // If already active, evaluate newly crossed Voice Call / Police tiers without duplicating SMS
+                if (targetIncident.status === "active" && incomingScore > prevScore && user) {
+                    try {
+                        await dispatchTieredAlerts({user, incident: targetIncident});
+                    } catch (escErr) {
+                        console.error("[MONITORING] Escalation dispatch failed:", escErr.message);
+                    }
+                }
+
+                const io = req.app.get("io");
+                if (io) {
+                    const updatePayload = {
+                        ...targetIncident,
+                        userName: user?.name,
+                        userPhone: user?.phone,
+                    };
+                    io.to("dispatchers").emit("incidentUpdated", updatePayload);
+                    io.to(`user:${userId}`).emit("incidentUpdated", updatePayload);
+                }
+
+                console.log(
+                    `[MONITORING] Escalated active incident ${targetIncident.id}: risk ${prevScore}% -> ${targetIncident.riskScore}%`
+                );
+            } else {
+                console.log(`[MONITORING] Reusing active incident ${existingIncident.id} for high-risk detection.`);
+            }
+
             autoIncident = {
-                id: existingIncident.id,
-                incidentId: existingIncident.id,
-                riskScore: existingIncident.riskScore,
-                triggerType: existingIncident.triggerType,
-                status: existingIncident.status,
-                dispatchAfter: existingIncident.dispatchAfter,
-                audioTranscript: existingIncident.audioTranscript,
-                latitude: existingIncident.latitude,
-                longitude: existingIncident.longitude,
+                id: targetIncident.id,
+                incidentId: targetIncident.id,
+                riskScore: targetIncident.riskScore,
+                triggerType: targetIncident.triggerType,
+                status: targetIncident.status,
+                dispatchAfter: targetIncident.dispatchAfter,
+                audioTranscript: targetIncident.audioTranscript,
+                latitude: targetIncident.latitude,
+                longitude: targetIncident.longitude,
                 reused: true,
+                escalated: incomingScore > prevScore,
             };
-            console.log(`[MONITORING] Reusing active incident ${existingIncident.id} for high-risk detection.`);
         } else {
             console.log(`[MONITORING] Creating auto-incident for user ${userId}...`);
 

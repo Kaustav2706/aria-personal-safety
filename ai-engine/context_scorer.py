@@ -64,27 +64,32 @@ class ContextScorer:
         # 3. Escalation / Repetition Checks (5%)
         has_escalation = False
         text_lower = (transcript or "").lower().strip()
-        clean_text = re.sub(r'[^\w\s]', '', text_lower)
+        # Preserve Devanagari combining marks (\u0900-\u097f) so Hindi escalation words match accurately
+        clean_text = re.sub(r'[^\w\s\u0900-\u097f]', '', text_lower)
         
-        # A. Check repeated distress phrases
+        # A. Check repeated distress phrases (whole-word matching only)
         words = clean_text.split()
         repeated = False
+        escalation_set = set(self.escalation_words)
         for i in range(len(words) - 1):
-            if words[i] == words[i+1] and len(words[i]) > 2:
+            if words[i] == words[i+1] and words[i] in escalation_set:
                 repeated = True
                 break
-        for word in self.escalation_words:
-            if clean_text.count(word) >= 2:
-                repeated = True
-                break
+        if not repeated:
+            for word in self.escalation_words:
+                pattern = rf"(?<![\w\u0900-\u097f]){re.escape(word)}(?![\w\u0900-\u097f])"
+                if len(re.findall(pattern, clean_text)) >= 2:
+                    repeated = True
+                    break
         if repeated:
             has_escalation = True
             print("[CONTEXT SCORER] Repeated distress phrases detected (+escalation)")
 
-        # B. Check weapon or violence terms
+        # B. Check weapon or violence terms (whole-word matching only)
         has_weapon_violence = False
         for term in self.weapon_violence_terms:
-            if term in clean_text:
+            pattern = rf"(?<![\w\u0900-\u097f]){re.escape(term)}(?![\w\u0900-\u097f])"
+            if re.search(pattern, clean_text):
                 has_weapon_violence = True
                 break
         if has_weapon_violence:

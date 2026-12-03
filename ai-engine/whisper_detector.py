@@ -15,6 +15,7 @@ WHISPER_MODEL_DIR = os.environ.get(
     "WHISPER_MODEL_DIR",
     "/app/models/whisper-base"
 )
+QUIET_RMS_FLOOR = float(os.environ.get("WHISPER_QUIET_RMS_FLOOR", "150.0"))
 
 
 class WhisperDetector:
@@ -92,7 +93,8 @@ class WhisperDetector:
         self,
         file_path: str,
         original_filename: str = None,
-        language: str = None
+        language: str = None,
+        rms_val: float = None
     ) -> dict:
         """
         Transcribe audio file using faster-whisper.
@@ -102,6 +104,8 @@ class WhisperDetector:
             original_filename: Original client filename, used for diagnostic logging only.
             language: Optional explicit BCP-47 hint. None lets the multilingual
                       model detect the spoken language from the audio itself.
+            rms_val: Pre-measured PCM 16-bit RMS amplitude. Clips below QUIET_RMS_FLOOR
+                     skip Whisper transcription completely to avoid wasting CPU on silence.
         """
 
         transcript = ""
@@ -110,6 +114,25 @@ class WhisperDetector:
             return {
                 "available": False,
                 "status": "model_unavailable",
+                "transcript": "",
+                "distress_flagged": False,
+                "confidence": 0.0,
+                "threatLevel": "SAFE",
+                "risk_score": 0,
+                "detected_language": None,
+                "language_confidence": None
+            }
+
+        if rms_val is not None and rms_val < QUIET_RMS_FLOOR:
+            print(
+                f"[WHISPER DETECTOR] Skipping transcription for quiet clip "
+                f"(rms={rms_val:.2f} < floor={QUIET_RMS_FLOOR:.2f})."
+            )
+            audio_metrics.record_success()
+            return {
+                "available": True,
+                "status": "OK",
+                "skipped_quiet": True,
                 "transcript": "",
                 "distress_flagged": False,
                 "confidence": 0.0,
@@ -149,22 +172,15 @@ class WhisperDetector:
                     beam_size=1,
                     language=lang_hint,
                     vad_filter=True,
+                    vad_parameters={
+                        "threshold": 0.35,
+                        "min_speech_duration_ms": 100,
+                        "min_silence_duration_ms": 300,
+                    },
                     condition_on_previous_text=False
                 )
 
                 segments = list(segments)
-
-                # If VAD yields no segments, retry without VAD
-                # to catch quiet or short speech.
-                if not segments:
-                    segments, info = self.model.transcribe(
-                        file_path,
-                        beam_size=1,
-                        language=lang_hint,
-                        vad_filter=False,
-                        condition_on_previous_text=False
-                    )
-                    segments = list(segments)
 
             detected_language = info.language
             language_confidence = info.language_probability

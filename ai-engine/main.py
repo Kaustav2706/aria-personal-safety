@@ -2,9 +2,8 @@
 import os
 import tempfile
 from pathlib import Path
-from threading import Lock
 from typing import Optional, Dict, Any
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header, Depends
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
@@ -20,14 +19,13 @@ for _env_path in [Path(__file__).parent.parent / ".env", Path(__file__).with_nam
             os.environ.setdefault(_key.strip(), _value.strip().strip("\"'"))
 
 # Services imports
-from whisper_detector import WhisperDetector
+from whisper_detector import WhisperDetector, QUIET_RMS_FLOOR
 from tone_classifier import ToneClassifier
 from context_scorer import ContextScorer
 from audio_metrics import audio_metrics
 
-# gets AI_ENGINE_SECRET
-AI_ENGINE_SECRET = os.environ.get("AI_ENGINE_SECRET", "aria-local-dev-secret-key-2024")
-# AI_ENGINE_SECRET = os.environ.get("AI_ENGINE_SECRET")
+# Require AI_ENGINE_SECRET without hardcoded fallback
+AI_ENGINE_SECRET = os.environ.get("AI_ENGINE_SECRET")
 if not AI_ENGINE_SECRET:
     raise RuntimeError("AI_ENGINE_SECRET is not set. Refusing to start.")
 
@@ -36,20 +34,6 @@ app = FastAPI(
     description="Real-time audio processing & context risk assessment service.",
     version="1.1.0"
 )
-
-# Do not queue stale real-time audio while CPU inference is still running.
-analysis_request_lock = Lock()
-
-
-def acquire_analysis_slot(x_internal_secret: Optional[str] = Header(None)):
-    if x_internal_secret != AI_ENGINE_SECRET:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-    if not analysis_request_lock.acquire(blocking=False):
-        raise HTTPException(status_code=503, detail="AI analysis is busy; retry with a fresh audio window.")
-    try:
-        yield
-    finally:
-        analysis_request_lock.release()
 
 
 # ── Explicit CORS Configuration ─────────────────────────────────────────────
@@ -117,8 +101,7 @@ async def analyze_incident_audio(
     # Passed explicitly when selected; otherwise Whisper auto-detects.
     language: Optional[str] = Form(None),
     session_id: Optional[str] = Form(None),
-    x_internal_secret: Optional[str] = Header(None),
-    _analysis_slot: None = Depends(acquire_analysis_slot)
+    x_internal_secret: Optional[str] = Header(None)
 ):
     """
     Analyzes uploaded audio file using Whisper transcription and acoustics evaluation,
@@ -150,41 +133,62 @@ async def analyze_incident_audio(
             temp_file.write(content)
             temp_file_path = temp_file.name
 
-        # 1. Run Whisper transcription
-        whisper_result = await run_in_threadpool(
-            whisper.transcribe_audio,
-            temp_file_path,
-            original_filename=file.filename,
-            language=language if (language and language != 'auto') else None
-        )
+        # 1. Measure acoustic RMS volume FIRST (fast, lock-free).
+        #    If below the quiet floor, skip Whisper transcription completely.
+        rms_val = await run_in_threadpool(tone.measure_rms, temp_file_path)
 
-        # Handle unreadable audio cleanly without inventing distress phrases
-        if whisper_result.get("status") == "could_not_be_read":
-            print("[AI ENGINE] Transcription failed/audio unreadable. Returning empty transcript and zero risk score.")
-            return {
-                "status": "could_not_be_read",
-                "audio_status": "could_not_be_read",
-                "message": whisper_result.get("error", "Audio could not be read"),
-                "distress": False,
-                "confidence": 0.0,
+        if rms_val is not None and rms_val < QUIET_RMS_FLOOR:
+            print(
+                f"[AI ENGINE] Quiet clip (rms={rms_val:.2f} < floor={QUIET_RMS_FLOOR:.2f}); "
+                "skipping Whisper transcription."
+            )
+            audio_metrics.record_success()
+            whisper_result = {
+                "available": True,
+                "status": "OK",
+                "skipped_quiet": True,
                 "transcript": "",
-                "riskScore": 0,
-                "risk_score": 0,
+                "distress_flagged": False,
+                "confidence": 0.0,
                 "threatLevel": "SAFE",
-                "threat_level": "SAFE",
-                "detected_language": whisper_result.get("detected_language"),
-                "language_confidence": whisper_result.get("language_confidence")
+                "risk_score": 0,
+                "detected_language": None,
+                "language_confidence": None
             }
+        else:
+            # 2. Run Whisper transcription only for non-quiet audio
+            whisper_result = await run_in_threadpool(
+                whisper.transcribe_audio,
+                temp_file_path,
+                original_filename=file.filename,
+                language=language if (language and language != 'auto') else None,
+                rms_val=rms_val
+            )
 
-        if not whisper_result.get("available", False):
-            raise HTTPException(status_code=503, detail="AI analysis unavailable: speech model is not ready.")
+            # Handle unreadable audio cleanly without inventing distress phrases
+            if whisper_result.get("status") == "could_not_be_read":
+                print("[AI ENGINE] Transcription failed/audio unreadable. Returning empty transcript and zero risk score.")
+                return {
+                    "status": "could_not_be_read",
+                    "audio_status": "could_not_be_read",
+                    "message": whisper_result.get("error", "Audio could not be read"),
+                    "distress": False,
+                    "confidence": 0.0,
+                    "transcript": "",
+                    "riskScore": 0,
+                    "risk_score": 0,
+                    "threatLevel": "SAFE",
+                    "threat_level": "SAFE",
+                    "detected_language": whisper_result.get("detected_language"),
+                    "language_confidence": whisper_result.get("language_confidence")
+                }
 
-        # 2. Run Acoustic classifier with actual audio file path
-        # to detect shouting/RMS volume
-        tone_result = await run_in_threadpool(
-            tone.classify_voice_tone,
-            temp_file_path,
-            original_filename=file.filename,
+            if not whisper_result.get("available", False):
+                raise HTTPException(status_code=503, detail="AI analysis unavailable: speech model is not ready.")
+
+        # 3. Evaluate acoustic tone & session calibration using the already-measured RMS
+        tone_result = tone.evaluate_rms(
+            rms_val=rms_val,
             distress_flagged=whisper_result.get("distress_flagged", False),
             session_id=session_id,
             timestamp=timestamp
@@ -285,7 +289,11 @@ def evaluate_incident_analysis(
     )
 
     is_shouting_volume = bool(
-        tone_measured and tone_conf is not None and tone_conf >= 75.0
+        tone_measured and (
+            tone_result.get("is_shouting")
+            if isinstance(tone_result, dict) and "is_shouting" in tone_result
+            else (tone_conf is not None and tone_conf >= 75.0)
+        )
     )
 
     # ── Threat Level & Distress Evaluation ───────────────────────────────────
@@ -396,6 +404,16 @@ def evaluate_incident_analysis(
                 f"context_alone={is_context_alone})"
             )
             risk_rating = max_unvalidated_score
+    elif has_validated_distress and not is_shouting_volume and not motion_anomaly:
+        # N4 principle: Transcript words alone without an independent acoustic or motion distress signal
+        # must NEVER reach the Police Dispatch threshold (85%). Require a second independent signal.
+        max_words_only_score = 82
+        if risk_rating > max_words_only_score:
+            print(
+                f"[AI ENGINE] Capping single-signal words-only risk score from {risk_rating}% to "
+                f"{max_words_only_score}% (below police tier 85; no acoustic shouting or motion anomaly)"
+            )
+            risk_rating = max_words_only_score
 
     print(
         f"[AI ENGINE] Result -> distress={is_distress}, "

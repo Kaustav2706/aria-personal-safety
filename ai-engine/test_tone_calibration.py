@@ -960,5 +960,127 @@ class TestToneCalibration(unittest.TestCase):
         self.assertTrue(res["should_trigger_incident"], "Validated CRITICAL threat must trigger auto-incident")
 
 
+class TestN26QuietFloorAndSinglePassWhisper(unittest.TestCase):
+    """N26: Quiet-floor transcription bypass and single-pass VAD transcription."""
+
+    def test_quiet_clip_skips_whisper_transcription_entirely(self):
+        from whisper_detector import WhisperDetector, QUIET_RMS_FLOOR
+
+        detector = WhisperDetector.__new__(WhisperDetector)
+        calls = []
+
+        class MockModel:
+            def transcribe(self, *args, **kwargs):
+                calls.append(kwargs)
+                return [], types.SimpleNamespace(language="en", language_probability=0.9)
+
+        detector.model = MockModel()
+        detector.analyzer = None
+        from threading import Lock
+        detector._transcription_lock = Lock()
+
+        res = detector.transcribe_audio(
+            "test.wav",
+            rms_val=max(0.0, QUIET_RMS_FLOOR - 50.0)
+        )
+        self.assertTrue(res["available"])
+        self.assertEqual(res["status"], "OK")
+        self.assertTrue(res.get("skipped_quiet"))
+        self.assertEqual(res["transcript"], "")
+        self.assertFalse(res["distress_flagged"])
+        self.assertEqual(len(calls), 0, "Quiet clip must NOT invoke Whisper model.transcribe")
+
+    def test_non_quiet_silence_runs_single_vad_pass_not_twice(self):
+        import os
+        from whisper_detector import WhisperDetector, QUIET_RMS_FLOOR
+        from transcript_analyzer import TranscriptAnalyzer
+        from threading import Lock
+
+        detector = WhisperDetector.__new__(WhisperDetector)
+        calls = []
+
+        class MockModel:
+            def transcribe(self, *args, **kwargs):
+                calls.append(kwargs)
+                return iter([]), types.SimpleNamespace(language="en", language_probability=0.85)
+
+        detector.model = MockModel()
+        detector.analyzer = TranscriptAnalyzer()
+        detector._transcription_lock = Lock()
+
+        test_wav_path = os.path.join(os.path.dirname(__file__), "test.wav")
+        res = detector.transcribe_audio(
+            test_wav_path,
+            rms_val=QUIET_RMS_FLOOR + 100.0
+        )
+        self.assertTrue(res["available"])
+        self.assertEqual(res["status"], "OK")
+        self.assertEqual(len(calls), 1, "Whisper must run only once with vad_filter=True (never twice)")
+        self.assertTrue(calls[0].get("vad_filter"), "Single pass must use vad_filter=True")
+
+
+class TestN4WordBoundaryAndTwoSignalRule(unittest.TestCase):
+    """N4: Whole-word matching, everyday sentence immunity, Devanagari preservation, and 2-signal police cap."""
+
+    def setUp(self):
+        from transcript_analyzer import TranscriptAnalyzer
+        self.analyzer = TranscriptAnalyzer()
+        self.tone = ToneClassifier()
+        self.scorer = ContextScorer()
+
+    def _run_text(self, text, rms_val=300.0, motion_anomaly=False, timestamp="2026-10-20T14:00:00+05:30"):
+        ta = self.analyzer.analyze(text)
+        whisper_res = {
+            "available": True,
+            "status": "OK",
+            "transcript": text,
+            "distress_flagged": ta["distress"],
+            "confidence": ta["confidence"],
+            "threatLevel": ta["threatLevel"],
+        }
+        return simulate_analyze_pipeline(
+            self.tone,
+            self.scorer,
+            rms_val=rms_val,
+            whisper_result=whisper_res,
+            motion_anomaly=motion_anomaly,
+            timestamp=timestamp,
+        )
+
+    def test_ordinary_everyday_sentences_do_not_trigger_alerts(self):
+        for safe_sentence in [
+            "that was really helpful",
+            "the helpline number is saved",
+            "wait at the bus stop",
+            "i am on a diet with friends",
+            "that is a great skill to have",
+        ]:
+            res = self._run_text(safe_sentence)
+            self.assertEqual(res["threat_level"], "SAFE", f"Expected SAFE for: {safe_sentence}")
+            self.assertFalse(res["distress"], f"Expected distress=False for: {safe_sentence}")
+            self.assertLess(res["risk_score"], 50, f"Expected risk < 50 for: {safe_sentence}")
+
+    def test_safe_ride_and_casual_phrases_never_reach_police_tier(self):
+        for casual in [
+            "please stop the car here",
+            "can you help me carry this bag",
+            "stay away from my fries",
+        ]:
+            res = self._run_text(casual)
+            self.assertLess(res["risk_score"], 85, f"Casual phrase reached police tier: {casual} ({res['risk_score']})")
+        stop_car = self._run_text("please stop the car here")
+        self.assertLess(stop_car["risk_score"], 60, "Safe Ride end-of-trip phrase must not create auto-incident")
+
+    def test_single_signal_words_only_cannot_reach_police_tier(self):
+        res = self._run_text("help me please i am in danger", rms_val=300.0, motion_anomaly=False)
+        self.assertTrue(res["distress"])
+        self.assertLess(res["risk_score"], 85, "Words alone without acoustic/motion distress must stay below police tier 85")
+
+    def test_devanagari_escalation_and_two_signal_police_tier(self):
+        res = self._run_text("मुझे बचाओ पुलिस को बुलाओ बचाओ बचाओ", rms_val=4200.0, motion_anomaly=True)
+        self.assertTrue(res["distress"])
+        self.assertGreaterEqual(res["risk_score"], 85, "Genuine cry + shouting + motion must still reach police tier")
+
+
 if __name__ == "__main__":
     unittest.main()
