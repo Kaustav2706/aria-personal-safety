@@ -2,64 +2,65 @@
 
 ## What This Is
 
-ARIA (Autonomous Response & Incident Assistant) is a personal safety platform consisting of a mobile-friendly web PWA (`frontend/`), a police/campus-security dispatch portal (`police-dashboard/`), a Node.js/Express + Socket.IO backend (`backend/`), and a Python FastAPI AI analysis microservice (`ai-engine/`). It is being prepared for a 2–3 month university pilot for ~100 student testers using phone browsers, combining real-time 3-signal distress detection (motion sensors + voice/acoustic analysis + contextual learning) with a human-safe alert and dispatch pipeline.
+ARIA (Autonomous Response & Incident Assistant) is a personal safety platform consisting of a mobile-friendly web PWA (`frontend/`), a campus-security/police dispatch portal (`police-dashboard/`), a Node.js/Express + Socket.IO backend (`backend/`), and a Python FastAPI AI analysis microservice (`ai-engine/`). It is being prepared for a 2–3 month university pilot for ~100 student testers using phone browsers, anchored around **zero-mic prevention & fast campus-proximity response** (Walk-Home Check-In Timer, expiring live-location links for trusted peers/campus responders, 1-tap SOS with offline retry) augmented by an **opt-in Active Walk Escort** mode combining client-gated voice distress (`dB` + high/low `F0` pitch), browser gyroscope/accelerometer motion fusion, and bounded contextual learning.
 
 ## Core Value
 
-Detect genuine emergencies accurately while preventing false alarms from crying wolf — when a student is in real danger, contacts and campus/police dispatchers receive fast, trustworthy alerts with live location and evidence.
+Provide fast, reliable safety signaling to trusted nearby peers and campus responders during real distress—while never over-promising automated 24/7 pocket rescue, never draining batteries on idle audio streams, and preventing false alarms from crying wolf.
 
 ## Requirements
 
 ### Validated
 
 - ✓ JWT + single-use rotating refresh token auth (`auth_sessions`), strict `role: 'user'` public registration, and police RBAC — existing
-- ✓ Continuous monitoring chunk upload (`MediaRecorder`), rate limiting (`3s`), cooldown incident reuse with tier escalation, and 15s pending-dispatch window — existing
+- ✓ Continuous monitoring chunk upload (`MediaRecorder`), rate limiting (`3s`), cooldown incident reuse with tier escalation, and server-side 15s `pending_dispatch` window — existing
 - ✓ AI Whisper transcription (English + Devanagari Hindi), boundary-aware distress phrase matching, and hard two-signal / unsafe-combination caps — existing
-- ✓ Tiered emergency dispatch (SMS, TwiML XML-safe voice calls, room-scoped Socket.IO `dispatchers` / `user:${id}` broadcasts, FCM) with idempotent offline SOS retry (`clientEventId` + IndexedDB) — existing
+- ✓ Tiered emergency dispatch (SMS, TwiML XML-safe voice calls, room-scoped Socket.IO `dispatchers` / `user:${id}` broadcasts, FCM) with idempotent offline SOS retry (`clientEventId` + IndexedDB) and manual-only `tel:112` backup — existing
 - ✓ Live GPS tracking with accuracy snap recovery, PDF dossier generation with per-contact delivery status, R2/S3 encrypted evidence storage + byte-range streaming, soft-delete purge, and account/data deletion (`#44`) — existing
 
 ### Active
 
-- [ ] Motion distress detection via mobile browser gyroscope + accelerometer (`DeviceMotion` / `DeviceOrientation`), calibrated against pocket/walking/vehicle noise and iOS permission flow
-- [ ] Acoustic voice distress detection analyzing calibrated decibels (dB dynamics) AND high-pitch (scream/shriek) + low-pitch (strained/muffled/tense voice) spectral/F0 features alongside transcript cues
-- [ ] Contextual learning engine adapting to user acoustic/motion baselines, routine campus hours/locations, and post-alert false-alarm/real-emergency feedback while preserving hard safety caps against false negatives
-- [ ] Multi-signal fusion scoring combining motion + dB/pitch voice + transcript + context with both low false-positive and low false-negative rates
-- [ ] 15-second visual/haptic cancel window (`+1`) before automatic triggers fire external SMS/voice/police alerts
-- [ ] "I'm walking home" check-in timer (`+2`) that alerts contacts if the user does not confirm safety on time
-- [ ] Private read-only live-location tracking link for emergency contacts (`+3`) that auto-expires on incident resolution
-- [ ] "Help is coming" dispatcher/contact acknowledgement back to the user (`+4`) with escalation if unacknowledged
-- [ ] Campus/police dispatcher admin screen (`+10`) for provisioning/disabling/resetting officer accounts with audit trail
-- [ ] Chronological incident timeline on the dispatcher dashboard (`+11`) unifying triggers, AI scores, delivery logs, GPS trail, and officer actions
-- [ ] University pilot deployment & observability setup (production R2/S3, Twilio, Firebase, external `/health` keep-alive, error monitoring, and schema/CI alignment)
+- [ ] Acoustic voice distress detection analyzing calibrated decibels (`dB` dynamics), harmonic-to-noise ratio, and high/low vocal fundamental pitch (`F0` ~150–500 Hz + `+60–150 Hz` panic shift) so vocal distress survives fabric attenuation better than consonants alone
+- [ ] Client-side WebAudio energy/voice-activity pre-gate (idle ambient sound stays in local browser RAM and never uploads) + explicit OS mic-lockout detection during phone/WhatsApp calls with automatic fallback UI
+- [ ] Indian urban transit false-positive gate (`S7`: `"Stop, stop the train..."`, `"Bhaiyya roko roko"`) requiring acoustic vocal strain/motion corroboration before triggering alert tiers
+- [ ] Silent/haptic-only 15-second cancel window (`+1`, zero loud attacker-alerting sirens) backed by `t=0s` server evidence snapshot and immediate escalation on abrupt socket disconnect
+- [ ] Zero-mic Campus Prevention Safety Net (promoted to Phase 2): "I'm walking home" check-in timer (`+2`), private expiring live-location link for contacts (`+3`), and "Help is coming" acknowledgement + escalation (`+4`)
+- [ ] Motion distress detection via mobile browser gyroscope + accelerometer (`DeviceMotion` / `DeviceOrientation`), compensating for handbag audio attenuation and phone-call mic lockouts, calibrated against walking/pocket/transit noise
+- [ ] Bounded contextual learning engine adapting per-user rolling ambient/pitch/motion baselines and false-alarm feedback without allowing speaker-pitch shifts (`+80–150 Hz`) or drift to suppress true emergencies
+- [ ] Campus/police dispatcher admin screen (`+10`) and chronological incident timeline (`+11`) with strict incident-only privacy (no curfew/idle tracking — zero "warden spyware")
+- [ ] University pilot deployment, schema/CI parity, and transparent customer promise/consent copy (explicitly scoped against passive 24/7 pocket guarantees and automated 112 calls)
 
 ### Out of Scope
 
-- Expo native `mobile/` feature development (`N35`, `#48`) — standardizing on Web PWA (`frontend/`) + `police-dashboard/` first for the ~100-user university pilot; native APK/Capacitor wrapper (`+6`) deferred until after web pilot validation
-- Full commercial/public multi-tenant billing or public police self-signup — university testing only (~100 students, no sales/monetization)
-- Automated external cloud hosting purchases without user credentials — user configures render/railway/Twilio/R2/Sentry accounts externally
+- Automated Dial 112 / ERSS government API dispatch — no public 112 APIs exist across Indian states and automated triggers carry BNS Section 217 liability; 112 remains strictly an explicit manual `tel:112` button (`SOSFailureView.tsx`)
+- Always-on silent 24/7 pocket/background audio surveillance — blocked by mobile OS `AudioFlinger` telephony exclusivity, Android Doze, handbag 15–25 dB attenuation, and DPDP Act 2023 Section 8 consent rules
+- Curfew or idle movement monitoring ("warden spyware") — telemetry flows strictly on explicit user opt-in (Check-In / Active Walk Escort / SOS) and expires upon incident resolution
+- Expo native `mobile/` feature development (`N35`, `#48`) — standardized on Web PWA (`frontend/`) + `police-dashboard/` for the ~100-user university pilot; native APK/Capacitor wrapper (`+6`) deferred to v2
+- Commercial multi-tenant monetization or public dispatcher signup
 
 ## Context
 
 - Existing brownfield codebase mapped in `.planning/codebase/` (`STACK.md`, `ARCHITECTURE.md`, `CONCERNS.md`).
-- Review 1 & Review 2 bug fixes (`N1–N37`, `#44`, `#49`) and GitHub Actions CI are already complete and verified (`verify_fix.js`, `test_tone_calibration.py`, `comprehensive_test.js`, `verify_police_e2e.js`, and Vite builds).
-- Motion sensor weighting was previously removed (`Review 1 #33`) and audio analysis currently relies primarily on RMS threshold + Whisper keywords (`tone_classifier.py`, `main.py`). Re-introducing true gyro/accel motion + frequency/pitch + contextual learning is the central engineering priority for the next 2–3 months of pilot readiness.
-- Primary test users will run `frontend/` in mobile phone browsers (Android Chrome & iOS Safari) on a university campus with ~100 testers.
+- Internal post-mortem dossiers (`ARIA-TECH-12` & `ARIA-CHRON-14`) proved five fatal real-world failure modes of passive on-device edge acoustic sentinels: (1) OS mic lockout during phone calls (`AudioFlinger`) + battery/DPDP risks of continuous streaming, (2) 15–25 dB handbag acoustic low-pass loss vs 75–88 dB Indian street noise, (3) `t=3s` phone snatch-and-smash during local audible countdowns, (4) Benchmark `S7` transit false alarms + `+80–150 Hz` panic pitch-shift biometric paradox, and (5) The Dispatch Fallacy (172 ms software latency vs 20–45 min city Police PCR arrival) plus B2U campus rejection as "warden spyware".
+- Positioning ARIA for a **~100-student university campus pilot** lets us solve The Dispatch Fallacy directly through **zero-mic Check-In + live peer/campus-guard proximity alerts (3–5 min response)** and re-scoping AI voice/motion as an **opt-in Active Walk Escort** rather than promising passive 24/7 rescue.
 
 ## Constraints
 
-- **Timeline**: Target 2–3 months to reach full pilot testing readiness for ~100 university users — Favor pragmatic web-native APIs and measurable signal evaluation over heavy ML infrastructure.
-- **Platform**: Web (`frontend/`) + Dispatch Portal (`police-dashboard/`) — Mobile sensors must use browser `DeviceMotion`/`DeviceOrientation` APIs (with iOS permission UX and desktop graceful degradation).
-- **Safety Invariant**: Two-signal rules and hard safety caps must prevent adaptive/contextual learning from suppressing genuine emergencies (no runaway threshold drift causing false negatives).
-- **Security**: Keep dispatcher provisioning strictly admin/CLI-only (`N1`), room-scoped Socket.IO broadcasts (`N2`), and dedicated `EVIDENCE_KEY` / R2/S3 evidence storage in production (`N25`).
+- **Timeline**: 2–3 months to ~100-user university pilot readiness.
+- **Physics & OS Honesty**: Never depend solely on phone-call-vulnerable or muffled-in-bag Whisper ASR; surface mic lockout visibly and pair with zero-mic Check-In + motion telemetry.
+- **Privacy & Legal (DPDP Act 2023 & BNS Sec 217)**: Calm audio stays in browser RAM (local WebAudio gate discards silence/speech unless triggered), no automated 112 dialing, and full incident/account deletion (`#44`).
+- **Countdown Stealth**: `PendingSOSView` uses silent/haptic cues only (no loud external alarm during countdown) while the backend snapshots `t=0s` evidence and accelerates dispatch on abnormal client drop.
+- **Safety Invariant**: Hard two-signal rules and panic pitch-shift positivity (`+60–150 Hz` raises stress rather than failing verification) prevent false negatives.
 
 ## Key Decisions
 
 | Decision | Rationale | Outcome |
 |----------|-----------|---------|
-| Web PWA + Police Dashboard first; defer `mobile/` | Fastest path to 100-student university test without App Store/Play Store friction; can wrap web as APK later | — Pending |
-| 3-signal fusion: Gyro/Accel + dB/High-Low Pitch + Contextual Learning | Volume-only RMS causes false alarms; ignoring motion/pitch misses non-verbal or muffled distress | — Pending |
-| Adaptive per-user baseline & feedback learning with hard safety caps | Reduces per-user false positives & negatives across campus noise environments without suppressing true SOS | — Pending |
-| Include pilot safety-net & dispatch UX (`+1`, `+2`, `+3`, `+4`, `+10`, `+11`) | Essential safety net (15s cancel) and university security workflow alongside improved detection | — Pending |
+| Promote Zero-Mic Prevention (`CHK-01`, `SHARE-01`, `ACK-*`) ahead of Motion/Context (Phase 2) | Works inside zipped handbags and during cellular/WhatsApp calls; targets 3–5 min campus/peer proximity response instead of 30-min PCR | — Pending |
+| Client-side WebAudio pre-gate + Mic-lockout UI handover in Phase 1 | Eliminates idle HTTP streaming battery/GPU waste, satisfies DPDP consent, and stops silent failure when calls grab `AudioFlinger` | — Pending |
+| Silent vibration-only 15s countdown + `t=0s` server snapshot + disconnect escalation | Solves `t=3s` snatch-and-smash trap identified in `ARIA-TECH-12` Failure Mode 3 | — Pending |
+| Analyze `F0` pitch (`150–500 Hz`), HNR & `+60–150 Hz` panic rise; gate `S7` transit phrases | Low/mid vocal pitch passes bag cloth better than consonants; eliminates Day 3 pitch-shift paradox and transit `98/100` false alarms | — Pending |
+| Incident-only campus telemetry + manual `tel:112` + honest UX promises | Prevents "warden spyware" student backlash, BNS Sec 217 liability, and false-sense-of-security moral hazard | — Pending |
 
 ## Evolution
 
@@ -79,4 +80,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-04 after initialization*
+*Last updated: 2026-12-05 after post-mortem alignment (`ARIA-TECH-12` & `ARIA-CHRON-14`)*
